@@ -103,7 +103,35 @@ const char *game_engine(Game g) {
 }
 
 std::string u8(const fs::path &p) { return p.u8string(); }
-fs::path from_u8(const std::string &s) { return fs::u8path(s); }
+// A tag path (the bytes a tag or a map holds) as a file path. They're nearly always ASCII, but an old map's can hold
+// Latin-1 bytes ("pequeño" with its ñ as the one byte F1), which Invader on Windows writes as the Windows code page has
+// them (Windows-1252), and which aren't UTF-8: u8path stops the app on them ("Illegal byte sequence"). Bytes that aren't
+// UTF-8 are read as Windows-1252, so the path names the file Invader wrote.
+fs::path from_u8(const std::string &s) {
+    auto utf8 = [](const std::string &t) {
+        for (size_t i = 0; i < t.size();) {
+            const unsigned char c = (unsigned char)t[i];
+            const size_t n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+            if (!n || i + n > t.size() || (n == 2 && c < 0xC2)) return false;
+            for (size_t k = 1; k < n; k++)
+                if (((unsigned char)t[i + k] & 0xC0) != 0x80) return false;
+            i += n;
+        }
+        return true;
+    };
+    if (utf8(s)) return fs::u8path(s);
+    static const char16_t w1252[32] = {0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+                                       0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+                                       0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178};
+    std::string o;
+    for (unsigned char c : s) {
+        const unsigned u = c < 0x80 ? c : c < 0xA0 ? w1252[c - 0x80] : c;
+        if (u < 0x80) o += (char)u;
+        else if (u < 0x800) { o += (char)(0xC0 | (u >> 6)); o += (char)(0x80 | (u & 0x3F)); }
+        else { o += (char)(0xE0 | (u >> 12)); o += (char)(0x80 | ((u >> 6) & 0x3F)); o += (char)(0x80 | (u & 0x3F)); }
+    }
+    return fs::u8path(o);
+}
 
 // ---------------------------------------------------------------- processes
 

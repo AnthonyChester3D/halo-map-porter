@@ -2420,6 +2420,18 @@ ends, leaving out the zeros that pad the map to its header's length; from
 stored once too (before, they were left at their size). A pack whose maps
 are left at their size, for any reason, now says so in the log, in the
 Done line and in Mod packs report.csv ("Left at their size").
+From 1.191: a map whose header gives its tag data a size a little short
+of what its last tags use (some older tools wrote it so) is read whole,
+its size made its last sector's end, and stored once too; a map with
+garbage where a texture's or sound's place should be (0xCACACACA
+filler) is kept whole, as made. A pack of campaign levels only (a game
+of its own, as Covenant Edition, Firefight or Online Co-op) has all its
+campaign levels made, not none. Run again, Many packs keeps the packs
+its last Mod packs report.csv says were made whole (and whose folders
+are still there) and makes the rest again: the failed ones, those with
+maps left at their size, those with no maps. Delete a pack's folder to
+have it made again anyway. Tag paths with Latin-1 letters in them (an
+old map's "pequeño") no longer stop a map's showcase and bots.
 A pack's folder goes into Halo 1 Unlimited's map library as it is (its
 library manager's "Add a pack...", installer 72): one folder level, each
 map's; no name over the game's 30 characters for "<pack>/<map>"; and not

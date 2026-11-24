@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.190"
+#define HMP_VERSION L"1.191"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -4477,10 +4477,35 @@ static void pk_many() {
         set_text(ID_PK_OUT, f);
         out = f;
     }
+    // The packs an earlier run made whole (its Mod packs report.csv: "made", with maps, its folder still there) are
+    // kept; the rest (failed, maps left at their size, none of its maps made) are made again.
+    std::map<std::wstring, std::string> made_before;   // pack (its folder, lower case) -> its row
+    {
+        std::ifstream f(from / L"Mod packs report.csv", std::ios::binary);
+        std::string line;
+        std::getline(f, line);   // (the header)
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            std::vector<std::string> cells(1);
+            bool q = false;
+            for (size_t i = 0; i < line.size(); i++) {
+                const char c = line[i];
+                if (q) { if (c == '"' && i + 1 < line.size() && line[i + 1] == '"') { cells.back() += '"'; i++; } else if (c == '"') q = false; else cells.back() += c; }
+                else if (c == '"') q = true;
+                else if (c == ',') cells.emplace_back();
+                else cells.back() += c;
+            }
+            if (cells.size() >= 4 && cells[2] == "made" && std::atoi(cells[3].c_str()) > 0 && fs::exists(out / W(cells[1]) / L"order.txt"))
+                made_before[lower(W(cells[0]))] = line;
+        }
+    }
+    size_t keep = 0;
+    for (auto &o : packs) keep += made_before.count(lower(o.rel));
     std::wstring list;
     for (size_t i = 0; i < packs.size() && i < 45; i++) list += L"   " + W(packs[i].name) + L"   \x2190 " + packs[i].rel + L"\n";
     if (packs.size() > 45) list += L"   ... and " + std::to_wstring(packs.size() - 45) + L" more\n";
     if (!copies.empty()) list += L"\nMade once (copies): " + std::to_wstring(copies.size()) + L"\n";
+    if (keep) list += L"\nMade whole before (Mod packs report.csv), kept: " + std::to_wstring(keep) + L" (delete a pack's folder to make it again)\n";
     if (MessageBoxW(g_wnd, (L"Make these " + std::to_wstring(packs.size()) + L" mod packs into " + out.wstring() + L"?\n\n" + list +
                             L"\nEach as the pack has it: its maps, menu names, descriptions and pictures, its own menu logo "
                             L"(Logo size and Corner as set here), its readme and credits beside them (\"About ...\"). The names are in " +
@@ -4502,7 +4527,7 @@ static void pk_many() {
     SetWindowTextW(g_log, L"");
     append_log(L"Many packs: " + std::to_wstring(packs.size()) + L" mod packs from " + src + L" -> " + out.wstring());
     for (auto &x : copies) append_log(L"   Made once: " + x);
-    std::thread([packs, copies, from, out, cfg, store_shared, use_stock, extras, size, corner]() mutable {
+    std::thread([packs, copies, from, out, cfg, store_shared, use_stock, extras, size, corner, made_before]() mutable {
         auto csv = [](std::string v) {
             for (auto &ch : v) if (ch == '\n' || ch == '\r') ch = ' ';
             if (v.find_first_of(",\"") == std::string::npos) return v;
@@ -4519,6 +4544,12 @@ static void pk_many() {
             at++;
             post_log("");
             post_log("==== Pack " + std::to_string(at) + " of " + std::to_string(packs.size()) + ": " + N(o.rel) + " -> " + o.name);
+            if (auto kept = made_before.find(lower(o.rel)); kept != made_before.end()) {
+                post_log("Made whole before (Mod packs report.csv): kept as it is.");
+                report += kept->second + "\r\n";
+                made++;
+                continue;
+            }
             mappack::Pack p;
             std::string err, logo = "none";
             PackDone pd;
@@ -4539,6 +4570,15 @@ static void pk_many() {
                     ok = false;
                     err = N(root.wstring()) + " is the mod pack " + was + "'s: give this one another name in packnames.txt";
                 }
+            }
+            if (ok) {   // (a pack of campaign levels only, a game of its own: all of them)
+                bool any = false;
+                for (auto &e : p.maps) any = any || e.include;
+                int n = 0;
+                if (!any)
+                    for (auto &e : p.maps)
+                        if (e.note.rfind("a campaign map", 0) == 0) { e.include = true; n++; }
+                if (n) post_log("Its maps are campaign levels (a game of its own): all " + std::to_string(n) + " of them made.");
             }
             if (ok) {
                 mappack::assign_folders(p, o.name);

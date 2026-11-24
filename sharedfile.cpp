@@ -570,7 +570,7 @@ using Resolve = std::function<const char *(uint32_t value, uint32_t size)>;
 
 // The map's textures and sounds (bitmaps' bitmap_datas, sounds' pitch ranges' permutations, in tag index order) and
 // BSPs. `resolve`: a block in a shared file's bytes (null: not found).
-bool parse(const std::string &d, Parsed &p, const Resolve &resolve, std::string &why) {
+bool parse(const std::string &d, Parsed &p, const Resolve &resolve, std::string &why, bool plain = false) {
     p = Parsed();
     p.td_off = get32(d, 0x10);
     p.td_size = get32(d, 0x14);
@@ -590,6 +590,10 @@ bool parse(const std::string &d, Parsed &p, const Resolve &resolve, std::string 
         b.size = size;
         if (size && (value & kPack)) {
             b.bytes = resolve(value, size);
+            // (a map that draws on no shared file with a value like this: garbage an old tool left in a tag,
+            // 0xCACACACA filler say, which a shared map would take for a place in a shared file: the map is kept
+            // whole, as made)
+            if (!b.bytes && plain) { why = "a texture's or sound's place in it is garbage an old tool left (kept whole, as made)"; return false; }
             if (!b.bytes) { why = "a texture or sound in it is past its shared file's end"; return false; }
             b.rem = (value & kOffset) % kUnit;
         } else if (size && value >= kHeader && (uint64_t)value + size <= d.size() &&
@@ -1368,7 +1372,28 @@ Result make(const fs::path &folder, const std::string &base_name, const std::vec
                 return s && o + n <= s->data.size() ? s->data.data() + o : nullptr;
             };
             std::string why;
-            if (!parse(m.data, m.p, resolve, why)) m.skipped = why;
+            const bool plain = m.data.compare(kRef, 4, "drhs") != 0;
+            bool ok = parse(m.data, m.p, resolve, why, plain);
+            if (!ok && plain) {
+                // Some older tools wrote a tag data size a little short of the tag data: its last tags' blocks run on
+                // into the rest of its last sector, which the file has (the tag data is the file's last part). Read
+                // whole, its size in the header made the sector's end.
+                const uint32_t to = get32(m.data, 0x10), ts = get32(m.data, 0x14);
+                const uint64_t whole = (((uint64_t)to + ts + kSector - 1) / kSector) * kSector - to;
+                if ((uint64_t)to + whole == m.data.size() && whole > ts) {
+                    std::string again = m.data, why2;
+                    put32(again, 0x14, (uint32_t)whole);
+                    Parsed p2;
+                    if (parse(again, p2, resolve, why2, plain)) {
+                        log("  " + shown(m.path) + ": its header's tag data size left out its last " + std::to_string(whole - ts) +
+                            " bytes, which its last tags use: read whole.");
+                        m.data.swap(again);
+                        m.p = std::move(p2);
+                        ok = true;
+                    }
+                }
+            }
+            if (!ok) m.skipped = why;
             else if (m.recipe_cut) {   // (nothing of it after its old recipe: the file ends there)
                 uint64_t end = (uint64_t)m.p.td_off + m.p.td_size;
                 for (size_t f : m.p.bsp_fields) end = std::max<uint64_t>(end, (uint64_t)get32(m.data, f) + get32(m.data, f + 4));
