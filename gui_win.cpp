@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.192"
+#define HMP_VERSION L"1.193"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3544,8 +3544,9 @@ static void open_batch() {
             if (!it.pack.empty()) j.group = it.pack;   // (a pack you named in the list)
             // A campaign the Campaign tab names (its levels' folder's, or the one picked): its levels share one file; and a
             // level with its choices saved there converted as its pieces.
+            // A level you put in a pack goes in that pack and shares its file, not its campaign's.
             j.picks = campaign_picks_for(j.in, ca_defaults, campaigns);
-            if (!j.picks.name.empty()) { j.group = j.picks.name; j.campaign = true; }
+            if (!j.picks.name.empty() && it.pack.empty()) { j.group = j.picks.name; j.campaign = true; }
             j.pieces = j.picks.saved && (j.picks.open || j.picks.close || j.picks.parts > 1);
             if (j.pieces) j.cfg.xbox_perfect = false;   // (its pieces stay together, in the Xbox pack folder)
             // Built into the Xbox pack folder, in a folder of the card's name (else the map's), and put where it
@@ -3568,7 +3569,7 @@ static void open_batch() {
                 if (pack.empty()) {
                     j.out = layout.xbox_dir() / fit_name(folder, loose_folder_chars(layout)) / file;
                 } else {
-                    j.out = layout.maps() / pack / fit_name(folder, kMapListChars - pack.size() - (j.campaign ? kPieceChars : 0)) / file;
+                    j.out = layout.maps() / pack / fit_name(folder, kMapListChars - pack.size() - (j.campaign || j.pieces ? kPieceChars : 0)) / file;
                 }
             }
             jobs->push_back(std::move(j));

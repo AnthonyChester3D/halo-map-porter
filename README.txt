@@ -2436,6 +2436,12 @@ From 1.192: the batch window's Pack column (and its "Add to a pack" list)
 shows a campaign as a pack only when two or more of its levels are in the
 list; a campaign of one level is a map on its own there. A map you put in
 a pack stays in it, campaign level or not.
+From 1.193 that's so when it converts too: a campaign level you put in a
+pack (right click, "Add ... to a new pack" or "to a pack") is converted
+into that pack's folder and shares its file (before, its campaign's name
+took the pack's place and it went to its campaign's folder). To move maps
+you converted before into a pack: put them in it that way, tick them and
+convert them again; then delete their old folders in Copy to Xbox maps.
 A pack's folder goes into Halo 1 Unlimited's map library as it is (its
 library manager's "Add a pack...", installer 72): one folder level, each
 map's; no name over the game's 30 characters for "<pack>/<map>"; and not
