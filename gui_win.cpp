@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.191"
+#define HMP_VERSION L"1.192"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3150,13 +3150,19 @@ static void open_batch() {
                 const mapcard::Card c = mapcard::load_card(dir_of(items[i]), name_of(items[i]));
                 out[i] = W(c.folder);
             }
-        // (a campaign the Campaign tab names: its levels together)
+        // (a campaign the Campaign tab names: its levels together, when two or more of them are here; a campaign of one
+        // level is no pack, and one you put a map in stays its pack)
         const auto campaigns = load_campaigns();
         const CampaignPicks defaults = campaign_defaults();
+        std::vector<std::wstring> camp(items.size());
+        std::map<std::wstring, int> camp_n;
         for (size_t i = 0; i < items.size(); i++) {
+            if (!items[i].pack.empty()) continue;
             const CampaignPicks p = campaign_picks_for(fs::path(items[i].in), defaults, campaigns);
-            if (!p.name.empty()) out[i] = p.name;
+            if (!p.name.empty()) camp_n[lower(camp[i] = p.name)]++;
         }
+        for (size_t i = 0; i < items.size(); i++)
+            if (!camp[i].empty() && camp_n[lower(camp[i])] >= 2) out[i] = camp[i];
         return out;
     };
     h.card_of = [dir_of, name_of](const batchui::Item &it) -> std::wstring {

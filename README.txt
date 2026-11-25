@@ -2432,6 +2432,10 @@ are still there) and makes the rest again: the failed ones, those with
 maps left at their size, those with no maps. Delete a pack's folder to
 have it made again anyway. Tag paths with Latin-1 letters in them (an
 old map's "pequeño") no longer stop a map's showcase and bots.
+From 1.192: the batch window's Pack column (and its "Add to a pack" list)
+shows a campaign as a pack only when two or more of its levels are in the
+list; a campaign of one level is a map on its own there. A map you put in
+a pack stays in it, campaign level or not.
 A pack's folder goes into Halo 1 Unlimited's map library as it is (its
 library manager's "Add a pack...", installer 72): one folder level, each
 map's; no name over the game's 30 characters for "<pack>/<map>"; and not
