@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.194"
+#define HMP_VERSION L"1.195"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -2811,24 +2811,38 @@ static Result convert_level_pieces(const Config &cfg_in, const fs::path &in, Gam
         Result er = convert_map(e, in, from, Game::Xbox, dummy, false, post_log, nullptr);
         std::string text = er.ok ? er.campaign : er.error;
         int most = -1;
-        if (!er.ok || !take_plan(text, plan, most) || most < 0) {
+        if (text.find("The level has one BSP") != std::string::npos) {
+            // (parts picked for a level with one BSP: nothing to split, so it's one map, with its cutscene pieces if
+            // picked; the choice saved as that, so it isn't tried again)
+            post_log("  The level has one BSP, so it can't be split into parts: it's converted as one map" +
+                     std::string(opening || closing ? " (with its cutscene pieces)" : ""));
+            parts = 1;
+            plan.clear();
+            CampaignPicks keep = campaign_picks_for(in, campaign_defaults(), load_campaigns());
+            keep.parts = 1;
+            keep.part_of.clear();
+            save_campaign_picks(in, keep);
+            PostMessageW(g_wnd, WM_APP_CAMPAIGN, 1, (LPARAM) new std::string());
+        } else if (!er.ok || !take_plan(text, plan, most) || most < 0) {
             failed += "the parts: they couldn't be planned: " + (text.empty() ? std::string("no plan came out") : text) + "\n";
             return Result();
         }
-        post_log(text);
-        if (most >= kMostParts) {
+        if (parts > 1) post_log(text);
+        if (parts > 1 && most >= kMostParts) {
             failed += "the parts: the plan needs " + std::to_string(most + 1) + " parts, more than the " + std::to_string(kMostParts) + " a level can have\n";
             return Result();
         }
-        if (most + 1 != parts) post_log("  (the plan makes " + std::to_string(most + 1) + " parts, not the " + std::to_string(parts) + " picked: its parts are built)");
-        parts = most + 1;
-        CampaignPicks keep = campaign_picks_for(in, campaign_defaults(), load_campaigns());
-        keep.open = opening;
-        keep.close = closing;
-        keep.parts = parts;
-        keep.part_of = plan;
-        save_campaign_picks(in, keep);
-        PostMessageW(g_wnd, WM_APP_CAMPAIGN, 1, (LPARAM) new std::string());
+        if (parts > 1) {
+            if (most + 1 != parts) post_log("  (the plan makes " + std::to_string(most + 1) + " parts, not the " + std::to_string(parts) + " picked: its parts are built)");
+            parts = most + 1;
+            CampaignPicks keep = campaign_picks_for(in, campaign_defaults(), load_campaigns());
+            keep.open = opening;
+            keep.close = closing;
+            keep.parts = parts;
+            keep.part_of = plan;
+            save_campaign_picks(in, keep);
+            PostMessageW(g_wnd, WM_APP_CAMPAIGN, 1, (LPARAM) new std::string());
+        }
     }
     const auto part_outs = campaign_part_outputs(out, parts);
     Config cfg2 = cfg;

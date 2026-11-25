@@ -2458,6 +2458,12 @@ now walked pointer by pointer: each such block is copied into the BSP's
 unused end and pointed at there (said in the log), and a map with one
 that can't be put right isn't kept (it fails, naming the block). Maps
 converted before need converting again.
+From 1.195: a map that halving its textures can't bring to the 47 MB
+limit, but that the big-map limit (115 MB) is there for, has its textures
+halved on until it's under that one (Iustitia came out 0.7 MB over it
+after one round). A level picked to be made in parts that has one BSP
+(nowhere to split it) is converted as one map, with its cutscene pieces if
+they're picked, and its choice saved as that.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

@@ -4041,9 +4041,13 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
                 continue;
             }
         }
+        // (Halving can't bring the map to the standard limit, but the big-map limit is there for it: halved on until
+        // it's under that one, as it would otherwise be refused for being a little over it (Iustitia: 115.7 MB of 115).)
+        const bool toward_big = shrink_hopeless && std::regex_search(out, tb, too_big) && size_limit > 0 && !campaign &&
+                                cfg.xbox_overflow_mb > 0 && std::atof(tb[1].str().c_str()) > cfg.xbox_overflow_mb;
         if (std::regex_search(out, tb, too_big) && job.target == Game::Xbox && cfg.xbox_shrink && shrink_rounds < 6 &&
-            !shrink_hopeless) {
-            double over = std::atof(tb[1].str().c_str()) - std::atof(tb[2].str().c_str());
+            (!shrink_hopeless || toward_big)) {
+            double over = std::atof(tb[1].str().c_str()) - (toward_big ? cfg.xbox_overflow_mb : std::atof(tb[2].str().c_str()));
             size_t need = (size_t)(over * 1048576.0) + 256 * 1024;
             int n = 0;
             g_cutout_textures = 0;
@@ -4051,11 +4055,15 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             if (saved > 0) {
                 job.cut = true;
                 shrink_rounds++;
-                job.note("[shrink] " + tb[1].str().substr(0, 5) + " MB is over the limit; halved " + std::to_string(n) +
-                         " of your textures (saved " + std::to_string(saved / 1048576.0).substr(0, 4) + " MB" +
+                job.note("[shrink] " + tb[1].str().substr(0, 5) + " MB is over the " + (toward_big ? "big-map limit" : "limit") + "; halved " +
+                         std::to_string(n) + " of your textures (saved " + std::to_string(saved / 1048576.0).substr(0, 4) + " MB" +
                          (g_cutout_textures ? "; see-through cut-outs kept as solid" : "") + ")");
-                // Halving again saves about a quarter as much each time; stop if that can't cover the rest.
-                if (saved < need && saved / 3 < need - saved) shrink_hopeless = true;
+                // Halving again saves about a quarter as much each time; stop if that can't cover the rest (of the
+                // way to the big-map limit, when it's already short of the standard one).
+                if (saved < need && saved / 3 < need - saved) {
+                    if (toward_big) shrink_rounds = 6;
+                    shrink_hopeless = true;
+                }
                 continue;
             }
         }
