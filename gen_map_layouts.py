@@ -22,6 +22,7 @@ SPECIAL = {'TagDependency': (16, 0), 'TagReflexive': (12, 1), 'TagDataOffset': (
 XBOX_POINTERS = {'ModelGeometryPart': [76, 80, 100]}
 
 memo = {}
+names = {}   # (struct, offset) -> the field's name (a field of a struct inside it: "outer.inner")
 def layout(name):   # (size, [(offset, kind, element struct)])
     if name in memo: return memo[name]
     s = types[name]
@@ -29,12 +30,15 @@ def layout(name):   # (size, [(offset, kind, element struct)])
     if s.get('inherits'):
         off, base = layout(s['inherits'])
         out += base
+        for o, _, _ in base: names[(name, o)] = names[(s['inherits'], o)]
     for f in s['fields']:
         t = f['type']
+        n = f.get('name', t)
         for _ in range(f.get('count', 1) * (2 if f.get('bounds') else 1)):
             if t == 'pad': off += f['size']; break
             if t in SPECIAL:
                 out.append((off, SPECIAL[t][1], f.get('struct')))
+                names[(name, off)] = n
                 off += SPECIAL[t][0]
             elif t in PRIM: off += PRIM[t]
             elif t in types:
@@ -44,10 +48,12 @@ def layout(name):   # (size, [(offset, kind, element struct)])
                 else:
                     sz, sub = layout(t)
                     out += [(off + o, k, e) for o, k, e in sub]
+                    for o, _, _ in sub: names[(name, off + o)] = n + '.' + names[(t, o)]
                     off += sz
             else: sys.exit('unknown type %s in %s' % (t, name))
     if s.get('size', off) != off: sys.exit('%s: %d bytes laid out, the definition says %d' % (name, off, s['size']))
     out += [(o, 3, None) for o in XBOX_POINTERS.get(name, [])]
+    for o in XBOX_POINTERS.get(name, []): names[(name, o)] = 'xbox pointer'
     memo[name] = (off, sorted(out))
     return memo[name]
 
@@ -70,11 +76,12 @@ if [f['name'] for f in types['Scenario']['fields'] if f['type'] == 'TagDataOffse
     sys.exit('the scenario\'s second data field isn\'t its script syntax data')
 
 def cc(c): return '0x%08Xu' % ((ord(c[0]) << 24) | (ord(c[1]) << 16) | (ord(c[2]) << 8) | ord(c[3]))
-fields, structs = [], []
+fields, structs, field_names = [], [], []
 for n in order:
     size, fl = layout(n)
     structs.append('{%du, %du, %du}' % (size, len(fields), len(fl)))
     fields += ['{%d, %d, %d}' % (o, k, index[e] if k == 1 else -1) for o, k, e in fl]
+    field_names += ['"%s"' % names[(n, o)] for o, _, _ in fl]
 def wrap(items):
     lines, line = [], '   '
     for it in items:
@@ -85,6 +92,9 @@ out = ['// Where the pointers are in a built map\'s tag data (maptrim.cpp). Gene
        '// (src/tag/hek/definition/*.json) by gen_map_layouts.py; don\'t edit.',
        'static const MlField kMlFields[] = {'] + wrap(fields) + ['};', 'static const MlStruct kMlStructs[] = {'] + \
       wrap(structs) + ['};', 'static const MlGroup kMlGroups[] = {'] + wrap(['{%s, %d}' % (cc(c), i) for c, i in roots]) + \
+      ['};', '// (their names, for saying where something is: each struct\'s, each field\'s)',
+       'static const char *const kMlStructNames[] = {'] + wrap(['"%s"' % n for n in order]) + \
+      ['};', 'static const char *const kMlFieldNames[] = {'] + wrap(field_names) + \
       ['};', 'static const int kMlBspHeader = %d, kMlBsp = %d;' % (header, bsp),
        'static const unsigned kMlScenarioSyntax = %d, kMlScenarioBsps = %d;   // (the scenario\'s script syntax data, its BSPs)' % (syntax, bsps)]
 open(sys.argv[2], 'w', newline='\n').write('\n'.join(out) + '\n')

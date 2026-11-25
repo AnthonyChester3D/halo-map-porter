@@ -3602,6 +3602,20 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
         }
         const maptrim::Result t = maptrim::trim_scripts(tmp_out, space, 256, cfg.xbox_trim_scripts);
         char buf[200];
+        // (a BSP Invader's --optimize left pointing outside itself that couldn't be put right: the game would crash
+        // loading it, so the map isn't kept; one put right is said)
+        if (!t.bsp_error.empty()) {
+            std::error_code ec;
+            fs::remove(tmp_out, ec);
+            rc = 1;
+            out = "The built map's level geometry (BSP) is damaged, so it isn't kept: " + t.bsp_error +
+                  ". Please send this log.";
+            job.log("  " + out);
+            return;
+        }
+        if (t.bsp_fixed)
+            job.log("  " + std::to_string(t.bsp_fixed) + " of the BSP's blocks that Invader's optimize option pointed outside the BSP "
+                    "(where the game crashes loading it) put right");
         // (calls of Halo 1 Unlimited's MCC functions not made its own would run the calls that only wrap their
         // arguments: the map isn't kept)
         if (job.h1u_written && (t.h1u_failed || (t.h1u_calls == 0 && rc == 0))) {
@@ -3860,7 +3874,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             }
         }
         if (!took) rc = run_process(cmd, out);
-        if (job.target == Game::Xbox && !job.analysis && (cfg.xbox_trim_scripts || job.h1u_written)) trim_scripts(rc, out);
+        if (job.target == Game::Xbox && !job.analysis) trim_scripts(rc, out);   // (the BSPs checked whether or not the table's trimmed)
         if (rc == 0 && job.analysis) {
             std::ofstream(job.work / "build.log") << out;
             std::string err;

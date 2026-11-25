@@ -24,10 +24,14 @@ struct Result {
     uint32_t tag_data = 0, largest_bsp = 0;   // after, in bytes: together they're the tag memory the map needs
     int h1u_calls = 0, h1u_failed = 0;        // calls of Halo 1 Unlimited's MCC functions made its own (and not)
     int h1u_repaired = 0;                     // links cut in a map an earlier maptrim made the calls in (one node linked twice)
+    int bsp_fixed = 0;                        // a BSP's blocks Invader's --optimize pointed outside it, put right (maptrim.cpp)
+    std::string bsp_error;                    // a BSP that's damaged and couldn't be put right (the map mustn't be kept): where
 };
 // `map`: an Xbox map Invader just built (compressed or not), rewritten in place. `tag_space`: the tag space Invader was
 // told the map has (its -T) when more than the Xbox's 22 MiB: Invader put the BSPs at the top of that, so they're
 // moved to the top of the Xbox's (0: built for the Xbox's). `spare`: nodes kept free past those in use.
 // `trim` false: only Halo 1 Unlimited's MCC functions' calls made its own (h1u_calls), the table left its size.
+// Every pointer in each BSP is checked first: one Invader's --optimize pointed outside its BSP is put right (bsp_fixed);
+// one that can't be is `bsp_error`.
 Result trim_scripts(const fs::path &map, uint64_t tag_space = 0, uint32_t spare = 256, bool trim = true);
 }   // namespace maptrim

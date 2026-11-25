@@ -2449,6 +2449,15 @@ map's; no name over the game's 30 characters for "<pack>/<map>"; and not
 name from 1.186); no file's name over 42 characters (the Xbox drive's
 limit: the About files are cut to fit, from 1.187). The same pack made
 again is the same files.
+From 1.194: Invader's optimize option (used when a map is over the Xbox's
+tag memory) can store one of the first BSP's blocks once with an
+identical one in the tag data, then point the BSP at it as if it were in
+the BSP, past the BSP's end (CANYON CE+ and CRASH SITE: cluster 0's
+portals); the game crashes loading the map. Every built map's BSPs are
+now walked pointer by pointer: each such block is copied into the BSP's
+unused end and pointed at there (said in the log), and a map with one
+that can't be put right isn't kept (it fails, naming the block). Maps
+converted before need converting again.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

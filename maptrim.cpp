@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -50,6 +51,8 @@ struct Space {
     bool has(uint32_t v) const { return v >= addr && v - addr < size; }
 };
 struct Slot { size_t pos; uint32_t value; bool bsp; };   // a pointer: where it is in the file, what it holds, whose it is
+struct Span { uint32_t start, bytes; size_t slot; bool block; };   // a block or data a BSP's pointer names: where, how big, the pointer
+struct Stray { size_t slot; uint32_t value, bytes; size_t bsp; std::string path; };   // a BSP's pointer that misses its BSP
 
 // Every pointer in the tag data and the BSPs.
 struct Walk {
@@ -60,6 +63,19 @@ struct Walk {
     std::vector<Space> bsps;
     std::unordered_set<uint64_t> seen;
     std::string problem;
+    size_t bsp_index = 0;
+    std::vector<std::string> trail;            // where the walk is (for saying where a problem is)
+    std::vector<std::vector<Span>> spans;      // each BSP's blocks and data
+    std::vector<Stray> strays;                 // BSPs' pointers to blocks outside their BSP
+    std::unordered_set<uint32_t> tag_starts;   // where the tag data's blocks and data start
+    std::unordered_map<uint32_t, int> tag_blocks;   // (and each block's element struct)
+    bool problem_in_bsp = false;
+
+    std::string where(const char *field) const {
+        std::string w;
+        for (auto &t : trail) w += (w.empty() ? "" : ".") + t;
+        return *field ? w + (w.empty() ? "" : ".") + field : w;
+    }
 
     explicit Walk(const std::string &data) : d(data) {
         tags.addr = kBase;
@@ -86,8 +102,8 @@ struct Walk {
         const MlStruct &st = kMlStructs[s];
         if (!has(addr) || !has(addr + st.size - 1)) {
             char t[96];
-            snprintf(t, sizeof t, "a struct (#%d) at 0x%08X isn't in its memory%s", s, addr, in_bsp ? " (a BSP's)" : "");
-            problem = t;
+            snprintf(t, sizeof t, "a struct (%s) at 0x%08X isn't in its memory%s: ", kMlStructNames[s], addr, in_bsp ? " (a BSP's)" : "");
+            problem = t + where("");
             return;
         }
         if (!seen.insert((uint64_t)addr << 12 | (uint64_t)s).second) return;
@@ -95,19 +111,39 @@ struct Walk {
         for (unsigned i = 0; i < st.fields; i++) {
             const MlField &f = kMlFields[st.first + i];
             const size_t p = p0 + (size_t)f.offset;
+            const char *name = kMlFieldNames[st.first + i];
             if (f.kind == 0) slot(p + 4);
             else if (f.kind == 1) {
                 const uint32_t n = get32(d, p), v = get32(d, p + 4);
                 if (!n) continue;
                 const MlStruct &e = kMlStructs[f.sub];
-                if (!has(v) || (uint64_t)n * e.size > (uint64_t)(tags.has(v) ? tags.addr + tags.size : bsp.addr + bsp.size) - v) {
-                    problem = "a block isn't in its memory";
+                const uint64_t bytes = (uint64_t)n * e.size;
+                if (in_bsp && !has(v) && bytes < 0x1000000) {   // (a BSP's that misses it: put right after the walk)
+                    strays.push_back({p + 4, v, (uint32_t)bytes, bsp_index, where(name) + " (" + std::to_string(n) + ")"});
+                    continue;
+                }
+                if (!has(v) || bytes > (uint64_t)(tags.has(v) ? tags.addr + tags.size : bsp.addr + bsp.size) - v) {
+                    problem = "a block isn't in its memory: " + where(name);
                     return;
                 }
                 slots.push_back({p + 4, v, in_bsp});
-                for (uint32_t k = 0; k < n && problem.empty(); k++) walk_struct(v + k * e.size, f.sub);
+                if (!in_bsp) { tag_starts.insert(v); tag_blocks[v] = f.sub; }
+                else if (bsp.has(v)) spans[bsp_index].push_back({v, (uint32_t)bytes, p + 4, true});
+                for (uint32_t k = 0; k < n && problem.empty(); k++) {
+                    trail.push_back(std::string(name) + "[" + std::to_string(k) + "]");
+                    walk_struct(v + k * e.size, f.sub);
+                    trail.pop_back();
+                }
             } else if (f.kind == 2) {
-                if (get32(d, p)) slot(p + 12);
+                const uint32_t n = get32(d, p), v = get32(d, p + 12);
+                if (!n) continue;
+                if (in_bsp && !has(v) && n < 0x1000000) {
+                    strays.push_back({p + 12, v, n, bsp_index, where(name)});
+                    continue;
+                }
+                slot(p + 12);
+                if (!in_bsp) tag_starts.insert(v);
+                else if (bsp.has(v)) spans[bsp_index].push_back({v, n, p + 12, false});
             } else slot(p);
         }
     }
@@ -143,15 +179,19 @@ struct Walk {
             if (s.file < kHeader || s.file + s.size > tags.file) { problem = "a BSP isn't before the tag data"; return; }
             if (std::none_of(bsps.begin(), bsps.end(), [&](const Space &b) { return b.file == s.file; })) bsps.push_back(s);
         }
-        for (const Space &b : bsps) {
+        spans.assign(bsps.size(), {});
+        for (size_t i = 0; i < bsps.size(); i++) {
+            const Space &b = bsps[i];
             bsp = b;
+            bsp_index = i;
             in_bsp = true;
             seen.clear();
+            trail = {"structure BSP " + std::to_string(i)};
             walk_struct(b.addr, kMlBspHeader);
             table(get32(d, b.file + 8), get32(d, b.file + 4));     // (each lightmap material's rendered vertices,
             table(get32(d, b.file + 16), get32(d, b.file + 12));   // then its lightmap vertices)
             walk_struct(get32(d, b.file), kMlBsp);
-            if (!problem.empty()) return;
+            if (!problem.empty()) { problem_in_bsp = true; return; }
         }
         in_bsp = false;
     }
@@ -162,6 +202,98 @@ struct Walk {
         return tags.has(a) && tags.has(a + kMlScenarioBsps + 11) ? tags.file + (a - kBase) : 0;
     }
 };
+
+// Invader's --optimize (-O) stores identical blocks once, but some of the structs its own code makes (an object's
+// predicted resources, a model's markers and their instances, a BSP cluster's predicted resources) never say whose
+// memory they're in, so they count as BSP 0's: one of BSP 0's blocks can be stored once with one of those in the tag
+// data, or a BSP's cluster predicted resources with another BSP's, and the BSP then points at it as if it were its own:
+// its own address plus where the block is in the tag data (or the other BSP). The game follows that past the BSP
+// (CANYON CE+ and CRASH SITE: BSP 0's cluster 0's portals, 5 MB past its end, at a model's marker instances in the tag
+// data). Each such pointer is found: one outside its BSP, or inside it but starting part way into another of its blocks
+// (as none of Invader's own do); where it should point is the block at the same distance into the tag data (or another
+// BSP) that starts there (one place only: two, and it isn't known which); and that block is copied into the BSP's unused
+// end (the zeros it's padded to 8 KB with) and pointed at, or with no room there, if it's the tag data's, pointed at
+// where it is (the tag data's loaded whenever a BSP is).
+struct Source { bool found = false; size_t file = 0; uint32_t addr = 0; int places = 0; };
+static Source source_of(const Walk &w, size_t bsp, uint32_t value, uint32_t bytes) {
+    Source r;
+    const uint32_t off = value - w.bsps[bsp].addr;
+    const uint32_t t = kBase + off;
+    if (bytes && w.tags.has(t) && w.tags.has(t + bytes - 1) && w.tag_starts.count(t)) {
+        r.places++;
+        r.found = true, r.file = w.tags.file + off, r.addr = t;
+    }
+    for (size_t j = 0; j < w.bsps.size(); j++) {
+        const Space &o = w.bsps[j];
+        if (j == bsp || !bytes || off >= o.size || bytes > o.size - off) continue;
+        const uint32_t a = o.addr + off;
+        if (std::any_of(w.spans[j].begin(), w.spans[j].end(), [&](const Span &s) { return s.block && s.start == a; })) {
+            r.places++;
+            r.found = true, r.file = o.file + off, r.addr = 0;   // (not loaded with this BSP: it can only be copied)
+        }
+    }
+    return r;
+}
+static std::vector<Stray> find_strays(const Walk &w) {
+    std::vector<Stray> strays = w.strays;
+    for (size_t i = 0; i < w.bsps.size(); i++) {
+        std::vector<Span> sp;
+        for (const Span &s : w.spans[i]) if (s.block) sp.push_back(s);
+        std::sort(sp.begin(), sp.end(), [](const Span &a, const Span &b) { return a.start != b.start ? a.start < b.start : a.bytes > b.bytes; });
+        uint32_t from = 0, to = 0;   // (the block reaching furthest yet)
+        for (const Span &s : sp) {
+            if (s.start > from && s.start < to) {
+                if (source_of(w, i, s.start, s.bytes).places == 1)
+                    strays.push_back({s.slot, s.start, s.bytes, i, "(a block in the BSP part way into another)"});
+                continue;
+            }
+            if ((uint64_t)s.start + s.bytes > to) { from = s.start; to = s.start + s.bytes; }
+        }
+    }
+    return strays;
+}
+static bool repair_bsps(std::string &d, const Walk &w, int &fixed, std::string &err) {
+    const std::vector<Stray> strays = find_strays(w);
+    std::vector<uint32_t> top(w.bsps.size()), used(w.bsps.size());
+    for (size_t i = 0; i < w.bsps.size(); i++) {
+        const Space &b = w.bsps[i];
+        top[i] = b.addr + b.size;
+        uint32_t u = b.addr + kMlStructs[kMlBspHeader].size;
+        for (const Span &s : w.spans[i]) u = std::max(u, s.start + s.bytes);
+        for (size_t t : {4, 12}) {   // (the vertex and index tables)
+            const uint32_t n = get32(d, b.file + t), a = get32(d, b.file + t + 4);
+            if (n && b.has(a)) u = std::max(u, a + n * 12);
+        }
+        used[i] = u;
+    }
+    for (const Stray &s : strays) {
+        const Space &b = w.bsps[s.bsp];
+        const Source src = source_of(w, s.bsp, s.value, s.bytes);
+        char t[240];
+        if (src.places != 1) {
+            snprintf(t, sizeof t, "a pointer in structure BSP %zu (0x%08X-0x%08X) to %u bytes at 0x%08X, %s: ", s.bsp, b.addr, b.addr + b.size,
+                     s.bytes, s.value, src.places ? "where two blocks could be the one it means" : "and no block where it could mean");
+            err = t + s.path;
+            return false;
+        }
+        const uint32_t at = (top[s.bsp] - s.bytes) & ~3u;
+        bool room = at >= used[s.bsp] && at < top[s.bsp];
+        for (uint32_t k = at; room && k < top[s.bsp]; k++) room = d[b.file + (k - b.addr)] == 0;
+        if (room) {
+            const std::string block = d.substr(src.file, s.bytes);
+            d.replace(b.file + (at - b.addr), s.bytes, block);
+            put32(d, s.slot, at);
+            top[s.bsp] = at;
+        } else if (src.addr) put32(d, s.slot, src.addr);
+        else {
+            snprintf(t, sizeof t, "a pointer in structure BSP %zu to another BSP's block (%u bytes), with no room in it for a copy: ", s.bsp, s.bytes);
+            err = t + s.path;
+            return false;
+        }
+        fixed++;
+    }
+    return true;
+}
 
 bool read_file(const fs::path &p, std::string &s) {
     std::ifstream f(p, std::ios::binary);
@@ -330,8 +462,24 @@ Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, boo
     raw.clear();
     raw.shrink_to_fit();
 
+    // A BSP's pointers that miss it (Invader's --optimize: repair_bsps) put right first; one that can't be fails the map.
+    {
+        Walk w0(d);
+        if (!w0.problem.empty()) {
+            r.error = w0.problem;
+            if (w0.problem_in_bsp) r.bsp_error = w0.problem;
+            return r;
+        }
+        std::string err;
+        if (!repair_bsps(d, w0, r.bsp_fixed, err)) { r.error = r.bsp_error = err; return r; }
+    }
     Walk w(d);
-    if (!w.problem.empty()) { r.error = w.problem; return r; }
+    if (!w.problem.empty()) {
+        r.error = w.problem;
+        if (w.problem_in_bsp || r.bsp_fixed) r.bsp_error = "after its BSPs were put right, " + w.problem;
+        return r;
+    }
+    if (!find_strays(w).empty()) { r.error = r.bsp_error = "a BSP's block still misses it after it was put right: " + find_strays(w)[0].path; return r; }
     const Space tags = w.tags;
     // The BSPs' new addresses: at the top of the Xbox's tag space instead of the one Invader was told.
     const uint32_t lift = tag_space > kXboxTagSpace ? (uint32_t)(tag_space - kXboxTagSpace) : 0;
@@ -369,7 +517,7 @@ Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, boo
     // (a table kept whole that an earlier maptrim gave a smaller maximum (Boxfight's first builds): its own again,
     // as the game checks it against the size)
     const bool max_back = !cut && max != kFullTable && get16(d, h + 34) == kNodeSize && size == kTableHeader + kNodeSize * kFullTable;
-    if (!cut && !lift && !r.h1u_calls && !r.h1u_repaired && !max_back) {
+    if (!cut && !lift && !r.h1u_calls && !r.h1u_repaired && !max_back && !r.bsp_fixed) {
         r.ok = true;
         r.tag_data = tags.size;
         return r;
