@@ -20795,8 +20795,26 @@ Result convert_map(const Config &cfg, const fs::path &input, Game in_game, Game 
     }
 }
 
-static Result convert_map_checked(const Config &cfg, const fs::path &input, Game in_game, Game out_game,
+// Whether a PC map is a campaign level (its header's map kind, at 0x60: 0 singleplayer).
+bool map_is_campaign(const fs::path &input) {
+    std::ifstream f(input, std::ios::binary);
+    char hd[0x64] = {};
+    if (!f.read(hd, sizeof hd) || std::memcmp(hd, "daeh", 4) != 0) return false;
+    return ((unsigned char)hd[0x60] | (unsigned char)hd[0x61] << 8) == 0;
+}
+// Perfect Conversion as it applies to this map: not to a campaign level unless Config::xbox_perfect_campaign.
+static Config perfect_for(const Config &cfg, const fs::path &input) {
+    Config c = cfg;
+    if (c.xbox_perfect && !c.xbox_perfect_campaign && map_is_campaign(input)) c.xbox_perfect = false;
+    return c;
+}
+
+static Result convert_map_checked(const Config &cfg_in, const fs::path &input, Game in_game, Game out_game,
                                   const fs::path &output, bool share, const Log &log, ContentAnalysis *measure) {
+    const Config cfg = perfect_for(cfg_in, input);
+    if (cfg_in.xbox_perfect && !cfg.xbox_perfect && out_game == Game::Xbox)
+        log("A campaign level: converted for the Xbox on its own, not as a Perfect Conversion (campaign levels aren't linked "
+            "for crossplay, so the Xbox tab's tools all apply)");
     if (cfg.xbox_perfect && out_game == Game::Xbox) {
         if (in_game != Game::CE && in_game != Game::MCC) {
             Result r;
@@ -21430,7 +21448,8 @@ bool analyze_map_traits(const Config &cfg, const fs::path &map, MapTraits &t, st
 
 bool analyze_level_shaders(const Config &cfg_in, const fs::path &input, Game in_game, fs::path &file, std::string &error, const Log &log) {
     const bool pc_map = in_game == Game::CE || in_game == Game::MCC;   // (Perfect Conversion: a PC map's)
-    Config cfg = cfg_in.xbox_perfect && pc_map ? perfect_config(cfg_in) : cfg_in;
+    const Config cfg_map = pc_map ? perfect_for(cfg_in, input) : cfg_in;
+    Config cfg = cfg_map.xbox_perfect && pc_map ? perfect_config(cfg_map) : cfg_map;
     if (!pc_map) cfg.xbox_perfect = false;
     cfg.level_shaders_only = true;
     file.clear();
@@ -21530,7 +21549,8 @@ bool measure_prepared(const Config &cfg_in, const fs::path &update, ContentAnaly
 
 bool analyze_xbox_contents(const Config &cfg_in, const fs::path &input, Game in_game, ContentAnalysis &out, const Log &log) {
     const bool pc_map = in_game == Game::CE || in_game == Game::MCC;   // (Perfect Conversion: a PC map's)
-    Config cfg = cfg_in.xbox_perfect && pc_map ? perfect_config(cfg_in) : cfg_in;
+    const Config cfg_map = pc_map ? perfect_for(cfg_in, input) : cfg_in;
+    Config cfg = cfg_map.xbox_perfect && pc_map ? perfect_config(cfg_map) : cfg_map;
     if (!pc_map) cfg.xbox_perfect = false;
     cfg.xbox_replace.clear();   // measure the map as it is, without the picks
     out = ContentAnalysis();

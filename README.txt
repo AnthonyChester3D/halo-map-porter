@@ -2464,6 +2464,16 @@ halved on until it's under that one (Iustitia came out 0.7 MB over it
 after one round). A level picked to be made in parts that has one BSP
 (nowhere to split it) is converted as one map, with its cutscene pieces if
 they're picked, and its choice saved as that.
+From 1.196: Perfect Conversion is for multiplayer maps. A campaign level
+(the map's header says singleplayer) is converted for the Xbox on its own,
+not linked, so every Xbox tab tool applies to it: the weapon and vehicle
+swaps, the animation trims, gameplay parts. In a batch, a campaign level
+that's over the Xbox's 22 MB of tag memory as one map is converted again
+in gameplay parts, planned as "Estimate parts" plans them (the plan is
+kept for it, so the next batch builds those parts straight away); one
+that doesn't fit in parts either says why (a BSP over on its own needs
+its content cut first). Its status reads "Done (a campaign level: not
+linked)".
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
@@ -2620,6 +2630,8 @@ pack's name, e.g. CEX), one of its maps (CEX\Abyss) or hide them (-CEX).
 
 CAMPAIGN LEVELS (the Campaign tab)
 ----------------------------------
+A campaign level is never a Perfect Conversion (from 1.196): it's
+converted for the Xbox on its own, not linked for crossplay.
 A campaign map builds against the Xbox's campaign limit (278 MB), not the
 multiplayer 47 MB. Its tags still have to fit the 22 MB of tag memory,
 and a level's cutscenes can take a good share of that: their characters,

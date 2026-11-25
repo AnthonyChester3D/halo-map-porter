@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.195"
+#define HMP_VERSION L"1.196"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3563,6 +3563,8 @@ static void open_batch() {
             if (!j.picks.name.empty() && it.pack.empty()) { j.group = j.picks.name; j.campaign = true; }
             j.pieces = j.picks.saved && (j.picks.open || j.picks.close || j.picks.parts > 1);
             if (j.pieces) j.cfg.xbox_perfect = false;   // (its pieces stay together, in the Xbox pack folder)
+            // (a campaign level isn't a Perfect Conversion unless the Config says so: Config::xbox_perfect_campaign)
+            if (j.cfg.xbox_perfect && !j.cfg.xbox_perfect_campaign && map_is_campaign(j.in)) j.cfg.xbox_perfect = false;
             // Built into the Xbox pack folder, in a folder of the card's name (else the map's), and put where it
             // belongs once it's done (place_conversion).
             // A pack's maps (a campaign's levels, an MCC item's maps) in a folder of its own: Copy to Xbox maps\<pack>\<map>\.
@@ -3782,8 +3784,27 @@ static void open_batch() {
                                 r.ok = false;
                                 r.error = "Pieces that didn't build:\n" + bad + (r.error.empty() ? "" : "the level: " + r.error);
                             }
-                        } else
-                        r = convert_map(j.cfg, j.in, j.from, Game::Xbox, j.out, share, log, nullptr);
+                        } else {
+                            r = convert_map(j.cfg, j.in, j.from, Game::Xbox, j.out, share, log, nullptr);
+                            // A campaign level over the Xbox's tag memory as one map: converted again in gameplay parts
+                            // (as the Campaign tab's "Estimate parts" plans them, then its parts built; the plan's
+                            // kept for it). Not a Perfect Conversion's: a level in parts isn't the PC map any more.
+                            if (!r.ok && !j.cfg.xbox_perfect && !g_batch_stop && map_is_campaign(j.in) &&
+                                r.error.find("needs more memory than") != std::string::npos) {
+                                log("");
+                                log("Over the Xbox's tag memory as one map: converting it in gameplay parts instead (planned as the "
+                                    "Campaign tab's \"Estimate parts\" plans them)");
+                                CampaignPicks p = j.picks;
+                                p.open = p.close = false;
+                                p.parts = 2;   // (more than one: the plan says how many)
+                                p.part_of.clear();
+                                std::string bad;
+                                Result pr = convert_level_pieces(j.cfg, j.in, j.from, j.out, p, share,
+                                                                 mapcard::load_card(j.card_dir, j.card_name).name, j.card_dir, j.card_name, bad);
+                                if (bad.empty() && pr.ok) r = pr;
+                                else r.error += "\nIn gameplay parts it doesn't either: " + (bad.empty() ? pr.error : bad);
+                            }
+                        }
                     } catch (const std::bad_alloc &) {
                         r = Result();
                         r.error = "The app ran out of memory converting it (with " + std::to_string(at_once) +
@@ -3811,6 +3832,7 @@ static void open_batch() {
                     remember_conversion(j.in, j.out);
                     if (!r.link.empty()) { linked++; st = L"Done, linked"; }
                     else if (j.cfg.xbox_perfect && !r.pair_check.empty()) st = L"Done, not linked: see its pair check";
+                    else if (!j.cfg.xbox_perfect && map_is_campaign(j.in)) st = L"Done (a campaign level: not linked)";
                     else if (!j.cfg.xbox_perfect) st = L"Done, not linked: Perfect Conversion is off";
                     else st = L"Done, not linked";
                     for (auto &c : r.changes)

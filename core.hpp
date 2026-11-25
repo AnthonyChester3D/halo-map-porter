@@ -190,6 +190,9 @@ struct Config {
     // is made lighter. The bots' waypoints go to the map's bot file (bots.txt beside it), not the scenario. After the
     // build the two maps are compared tag by tag (pairs.hpp); when they match, <map>.h1ulink is written beside it.
     bool xbox_perfect = false;
+    // Perfect Conversion for campaign levels too (the map's header says singleplayer). Off: a campaign level is converted
+    // for the Xbox on its own (not linked), so the Xbox tab's tools all apply to it (swaps, trims, gameplay parts).
+    bool xbox_perfect_campaign = false;
     // How many maps' extracted tags are kept (cache_dir/extracted), so converting one again skips extracting it: the
     // ones used last. 1 to 100.
     int extracted_kept = 3;
@@ -406,6 +409,8 @@ uint64_t working_files_size(const Config &cfg);
 // Convert a compiled map from one game to another.
 // `measure` (Xbox): when the map doesn't fit (tag memory or file size) and no weapons & vehicles picks are applied,
 // it's also measured for the weapons & vehicles window from the tags already prepared (map_name set = measured).
+// Whether a PC map is a campaign level (its header's map kind: singleplayer).
+bool map_is_campaign(const fs::path &input);
 Result convert_map(const Config &cfg, const fs::path &input, Game in_game, Game out_game,
                    const fs::path &output, bool share_resources, const Log &log, ContentAnalysis *measure = nullptr);
 
