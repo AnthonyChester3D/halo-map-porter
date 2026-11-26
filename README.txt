@@ -2548,6 +2548,15 @@ convert (and link): see "This map is protected".
 From 1.202: they really do (1.201 still failed them: the map's copy was
 cut to nothing before its tags were named, and a scrambled scenario's
 name read as protected).
+From 1.203: an MCC (or Custom Edition) map whose textures in its
+bitmaps.map are at offsets that hold other textures (it was built
+against another bitmaps.map than the one it came with: Aerial's
+h1_spillway, uploaded months after its pack's, all 749 of its textures
+other images, its sky HUD glyphs) has them found by name in the one it
+reads (bitmaps.map names each by its tag and number), and extracted from
+there; those not in it at all come from the Xbox's own where one is at
+the same path, and the rest are named in a warning. (Of the Workshop
+maps here, h1_spillway is the one: a few packs have 14 or 15 such.)
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

@@ -1,4 +1,6 @@
 // Halo Map Porter - trimming a built Xbox map's tag data (maptrim.hpp).
+#include <map>
+#include <set>
 #include "maptrim.hpp"
 #include "inflate.hpp"
 #include <algorithm>
@@ -793,6 +795,86 @@ std::string tag_memory_report(const fs::path &map) {
         if (!all.empty()) all += ")";
         r += "  Largest BSP" + (names[big].empty() ? std::string() : " " + names[big]) + " " + mb(b.size) + all + ": " + list(blocks, 10, 20 * 1024) + ".\n";
     }
+    return r;
+}
+ResourceCheck check_bitmap_resources(const fs::path &map, const fs::path &bitmaps_map) {
+    ResourceCheck r;
+    std::string res, d;
+    // (the bitmaps.map's names and table only, which end it: its pixels, before them, never read)
+    uint32_t paths = 0, table = 0, count = 0;
+    uint64_t from = 0;
+    {
+        std::ifstream f(bitmaps_map, std::ios::binary);
+        std::string h(16, '\0');
+        std::error_code ec;
+        const uint64_t size = fs::file_size(bitmaps_map, ec);
+        if (!f || !f.read(&h[0], 16) || ec || get32(h, 0) != 1) return r;
+        paths = get32(h, 4), table = get32(h, 8), count = get32(h, 12);
+        from = std::min<uint64_t>(paths, table);
+        if (from < 16 || from > size || (uint64_t)table + (uint64_t)count * 12 > size) return r;
+        res.assign((size_t)(size - from), '\0');
+        f.seekg((std::streamoff)from);
+        if (!f.read(&res[0], (std::streamsize)res.size())) return r;
+    }
+    // (the map's header and tag data only, at the same places in `d`: the rest of it left out, zeros)
+    {
+        std::ifstream f(map, std::ios::binary);
+        std::string h(kHeader, '\0');
+        if (!f || !f.read(&h[0], kHeader) || h.compare(0, 4, "daeh") != 0) return r;
+        const uint32_t o = get32(h, 0x10), n = get32(h, 0x14);
+        std::error_code ec;
+        const uint64_t size = fs::file_size(map, ec);
+        if (ec || (uint64_t)o + n > size || n < 0x28 || o < kHeader) return r;
+        d.assign((size_t)o + n, '\0');
+        memcpy(&d[0], h.data(), kHeader);
+        f.seekg(o);
+        if (!f.read(&d[o], n)) return r;
+    }
+    const uint32_t tdo = get32(d, 0x10), tds = get32(d, 0x14);
+    // the bitmaps.map: its names and (offset, size) of each texture
+    std::set<std::pair<uint32_t, uint32_t>> have;
+    std::map<std::string, std::pair<uint32_t, uint32_t>> named;
+    auto lower = [](std::string s) { for (auto &c : s) c = (char)tolower((unsigned char)c); return s; };
+    for (uint32_t k = 0; k < count; k++) {
+        const size_t e = (size_t)(table - from) + 12 * (size_t)k;
+        const uint32_t name = get32(res, e), size = get32(res, e + 4), off = get32(res, e + 8);
+        have.insert({off, size});
+        if ((uint64_t)paths - from + name < res.size())
+            named.emplace(lower(std::string(res.c_str() + (paths - from) + name)), std::make_pair(off, size));
+    }
+    // the map's bitmap tags (their "bitmap data", 48 bytes each: flags at 14, offset and size at 24, 28)
+    const uint32_t arr = get32(d, tdo), base = arr - 0x28, tags = get32(d, tdo + 12);
+    auto at = [&](uint32_t a) -> uint64_t { return a >= base && a - base < tds ? (uint64_t)tdo + (a - base) : 0; };
+    int root = -1;
+    for (auto &g : kMlGroups) if (g.fourcc == 0x6269746Du) root = g.root;
+    if (root < 0 || !at(arr) || at(arr) + (uint64_t)tags * 32 > (uint64_t)tdo + tds) return r;
+    uint32_t block = 0;
+    bool found = false;
+    for (unsigned i = 0; i < kMlStructs[root].fields; i++) {
+        const MlField &f = kMlFields[kMlStructs[root].first + i];
+        if (f.kind == 1 && std::string(kMlFieldNames[kMlStructs[root].first + i]) == "bitmap data") block = f.offset, found = true;
+    }
+    if (!found) return r;
+    for (uint32_t t = 0; t < tags; t++) {
+        const uint64_t e = at(arr) + (uint64_t)t * 32;
+        if (get32(d, e) != 0x6269746Du) continue;
+        const uint64_t data = at(get32(d, e + 0x14)), name = at(get32(d, e + 0x10));
+        if (!data || !name) continue;
+        const std::string path(d.c_str() + name);
+        const uint32_t n = get32(d, data + block), first = get32(d, data + block + 4);
+        for (uint32_t k = 0; k < n; k++) {
+            const uint64_t b = at(first + 48 * k);
+            if (!b || b + 48 > (uint64_t)tdo + tds) break;
+            if (!(get16(d, b + 14) & 0x100)) continue;
+            r.external++;
+            const uint32_t off = get32(d, b + 24), size = get32(d, b + 28);
+            if (have.count({off, size})) { r.exact++; continue; }
+            auto it = named.find(lower(path + "_" + std::to_string(k)));
+            if (it != named.end() && it->second.second == size) r.fixes.push_back({b + 24, it->second.first});
+            else r.missing.push_back(path + "_" + std::to_string(k));
+        }
+    }
+    r.read = true;
     return r;
 }
 }   // namespace maptrim

@@ -20538,6 +20538,15 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
         }
     }
     if (!name_repairs.empty()) key += "names made unique 1\n";
+    // Textures kept in the bitmaps.map read, at offsets that point at other textures (a map built against another
+    // bitmaps.map: Aerial's h1_spillway, uploaded after its pack's): found there by name; those that aren't there at all
+    // come from the Xbox's own at a stock path, after the extraction, or are named in a warning.
+    maptrim::ResourceCheck bitmap_check;
+    if (in_game == Game::CE || in_game == Game::MCC)
+        for (auto &f : job.resource_files)
+            if (f.filename() == "bitmaps.map") bitmap_check = maptrim::check_bitmap_resources(input, f);
+    const auto &offset_repairs = bitmap_check.fixes;
+    if (!offset_repairs.empty()) key += "bitmap offsets by name " + std::to_string(offset_repairs.size()) + "\n";
     // Protected maps have their tag names scrambled, so there's nothing usable to extract. (Asked at the same time
     // as the extraction runs: reading the map for it takes seconds of its own.)
     std::string info_tool = u8(tool(cfg, "invader-info")), info_in = u8(input);
@@ -20572,7 +20581,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
         if (!res_dir.empty()) cmd.insert(cmd.end(), {"-m", u8(res_dir)});
         // (bitmaps flagged against their format: extracted from a copy with the flag as the format says)
         fs::path from = input;
-        if (!flag_repairs.empty() || !name_repairs.empty()) {
+        if (!flag_repairs.empty() || !name_repairs.empty() || !offset_repairs.empty()) {
             const fs::path copy = job.work / "repaired" / input.filename();
             fs::create_directories(copy.parent_path(), ec);
             fs::copy_file(input, copy, fs::copy_options::overwrite_existing, ec);
@@ -20582,6 +20591,15 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                 const char b[2] = {(char)(v & 0xFF), (char)(v >> 8)};
                 w.write(b, 2);
             }
+            for (auto &[o, v] : offset_repairs) {
+                w.seekp((std::streamoff)o);
+                const char b[4] = {(char)(v & 0xFF), (char)(v >> 8 & 0xFF), (char)(v >> 16 & 0xFF), (char)(v >> 24)};
+                w.write(b, 4);
+            }
+            if (!offset_repairs.empty())
+                job.note("[fix]  " + std::to_string(offset_repairs.size()) + " of the map's " + std::to_string(bitmap_check.external) +
+                         " textures in its bitmaps.map pointed at other textures there (the map was built against another "
+                         "bitmaps.map than the one it came with): found by name, and extracted from there");
             // (the new names after the tag data, which ends the file: the tags pointed at them, the sizes grown)
             if (!name_repairs.empty()) {
                 auto rd32 = [&](uint64_t o) {
@@ -20726,6 +20744,35 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     } else if (out_game == Game::Xbox) {
         job.overlay = stock_xbox_tags(cfg, log, err);
         if (job.overlay.empty()) { r.error = err; return r; }
+    }
+
+    // (textures the bitmaps.map doesn't have at all: the Xbox's own where one's at that path, the rest warned of)
+    if (!bitmap_check.missing.empty()) {
+        std::set<std::string> gone;
+        for (auto &m : bitmap_check.missing) {
+            std::string t = m.substr(0, m.rfind('_'));
+            for (auto &c : t) if (c == '\\') c = '/';
+            gone.insert(t + ".bitmap");
+        }
+        int stock = 0;
+        std::vector<std::string> left;
+        for (auto &t : gone) {
+            std::error_code e;
+            if (out_game == Game::Xbox && !job.overlay.empty() && fs::exists(job.overlay / from_u8(t), e) && fs::remove(job.source / from_u8(t), e))
+                stock++;
+            else
+                left.push_back(t);
+        }
+        if (stock)
+            job.note("[fix]  " + std::to_string(stock) + " of the map's textures aren't in the bitmaps.map it came with at all (it was "
+                     "built against another): the Xbox's own at the same paths used");
+        if (!left.empty()) {
+            std::string list;
+            for (size_t i = 0; i < left.size() && i < 6; i++) list += (i ? ", " : "") + left[i];
+            if (left.size() > 6) list += " and " + std::to_string(left.size() - 6) + " more";
+            job.note("WARNING: " + std::to_string(left.size()) + " of the map's textures aren't in the bitmaps.map it came with (it "
+                     "was built against another) and have no stock version: they'll show other images: " + list);
+        }
     }
 
     fs::path scen = find_scenario(job.source);

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace maptrim {
 namespace fs = std::filesystem;
@@ -40,4 +41,17 @@ Result trim_scripts(const fs::path &map, uint64_t tag_space = 0, uint32_t spare 
 // BSPs, with the largest one's blocks (the tag memory a map needs is its tag data and its largest BSP). Empty if the
 // map can't be read.
 std::string tag_memory_report(const fs::path &map);
+
+// An MCC or Custom Edition map's textures kept in a bitmaps.map (flagged external): each one's offset and size there
+// against the bitmaps.map it's read with. One whose offset points at no texture of that size is looked up by name
+// there (bitmaps.map names each "<tag path>_<its index in the tag>"), as a map built against another bitmaps.map has
+// them (Aerial's h1_spillway, uploaded after the pack's bitmaps.map: none of its 749 matched, its textures other
+// images). `fixes`: the map's file offsets to write the right offsets at; `missing` those that aren't there at all.
+struct ResourceCheck {
+    bool read = false;
+    int external = 0, exact = 0;
+    std::vector<std::pair<uint64_t, uint32_t>> fixes;
+    std::vector<std::string> missing;
+};
+ResourceCheck check_bitmap_resources(const fs::path &map, const fs::path &bitmaps_map);
 }   // namespace maptrim
