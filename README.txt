@@ -2545,6 +2545,9 @@ them from has them turn nothing instead, and any other animation with
 them is named in a warning.
 From 1.201: protected maps whose own tags were all renamed "<protected>"
 convert (and link): see "This map is protected".
+From 1.202: they really do (1.201 still failed them: the map's copy was
+cut to nothing before its tags were named, and a scrambled scenario's
+name read as protected).
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

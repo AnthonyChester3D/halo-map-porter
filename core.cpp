@@ -20522,12 +20522,15 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     // (A protected map's own tags all named "<protected>": named again by their place in the tag array, so they can be
     // extracted, as the link file names them too. Its data is all there: only the names were scrambled.)
     int deprotected = 0;
+    std::string deprotected_scenario;
     if (in_game == Game::CE || in_game == Game::MCC) {
         std::vector<h1ulink::TagEntry> tg;
         std::string sc;
         if (h1ulink::read_tags(input, tg, sc)) {
             auto orig = tg;
             deprotected = h1ulink::deprotect_names(tg);
+            for (auto &t : tg)
+                if (deprotected && t.group == "scnr") deprotected_scenario = t.path;   // (its scenario's too, often)
             const int n = h1ulink::unique_names(tg);
             if ((n > 0 && n <= 64) || deprotected > 0)
                 for (size_t i = 0; i < tg.size(); i++)
@@ -20539,8 +20542,10 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     // as the extraction runs: reading the map for it takes seconds of its own.)
     std::string info_tool = u8(tool(cfg, "invader-info")), info_in = u8(input);
     const size_t renamed = name_repairs.size();
-    auto info = std::async(std::launch::async, [info_tool, info_in, renamed] {
+    auto info = std::async(std::launch::async, [info_tool, info_in, renamed, deprotected, deprotected_scenario] {
         std::string path, issues;
+        // (a protected map named again: no names left shared, and its scenario as it's named now)
+        if (deprotected) return deprotected_scenario + "\n";
         run_process({info_tool, "-T", "scenario_path", info_in}, path);
         // (or its tags given the same names: many share a path with a tag of their kind, which a map built from
         // tags never has, and which can't be extracted apart)
@@ -20591,12 +20596,12 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     w.write(b, 4);
                 };
                 uint64_t size = fs::file_size(copy, ec);
-                const uint32_t tdo = rd32(0x10), tds = rd32(0x14), arr_ptr = rd32(tdo), base = arr_ptr - 0x28;
+                const uint32_t tdo = rd32(0x10), tds = rd32(0x14), arr_ptr = rd32(tdo), base = arr_ptr - 0x28, length = rd32(8);
                 // (bytes after the header's length, which the game never reads: protected maps carry some, from 8 to
                 // a few hundred KB, cut off first)
-                if (!ec && (uint64_t)tdo + tds == rd32(8) && size > rd32(8)) {
+                if (!ec && (uint64_t)tdo + tds == length && size > length) {
                     w.close();
-                    fs::resize_file(copy, rd32(8), ec);
+                    fs::resize_file(copy, length, ec);
                     w.open(copy, std::ios::binary | std::ios::in | std::ios::out);
                     size = fs::file_size(copy, ec);
                 }
