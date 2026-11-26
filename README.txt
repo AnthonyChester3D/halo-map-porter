@@ -263,6 +263,18 @@ app says so and by how much. "Shrink textures to fit" (Xbox tab, on by
 default) fixes that: it halves the map's own textures, biggest first, just
 until the map fits. Stock textures are never touched. Halved textures look
 softer up close. (New Mombasa: about 64 MB -> just under 47 MB.)
+From 1.199 nothing is halved past 256 px on its longest side for the size
+limit (stock Xbox walls are 128-256 px; halving went down to 32 px, mush),
+and the cuts are made only when they can get the map under 47 MB: first
+the app works out what its long sounds at 22 kHz and mono, leaving out the
+AI's dialogue and halving its textures (and, with "Also shrink Bungie's
+content", Bungie's) down to 256 px could save at most. When that's short
+and the big-map limit (115 MB, a modded Xbox) is set, the map is built for
+that instead with nothing cut, as big as it is (Precipice: 54.8 MB after
+Bungie's walls were halved four times and the map went to the big-map
+limit anyway; now built for that with nothing cut). Its size is the
+file's, not what the Xbox holds in memory: the texture memory target below
+is what decides how many textures are loaded at once.
 
 Texture memory target (Xbox tab, the list beside "Shrink textures to fit"):
 "22 MB - Max", "20 MB - Recommended" (the default) or "18 MB - Safe". After
@@ -274,8 +286,9 @@ build 24 and later) lends that free tag memory to its texture cache: the
 and what's between them goes to textures for that map (Blood Gulch leaves
 13.7 MB free, a big port with a heavy BSP 1 MB or less). If the textures
 come out over, "Shrink textures to fit" halves the map's own textures,
-biggest first, and builds again until they fit; with it off, the build
-warns. Textures seen up close (vehicles, characters, weapons and their
+biggest first, and builds again until they fit, none past 128 px on its
+longest side (from 1.199; it went down to 32 px); with it off, or when
+that isn't enough, the build warns. Textures seen up close (vehicles, characters, weapons and their
 first-person models, the first-person arms) are halved only after
 everything else, and only when that gets the map to the target (a map
 far over it keeps them sharp rather than blurring them for nothing).
@@ -2518,6 +2531,10 @@ the size (Cursed Halo Again, side by side with MCC). Every MCC map's
 crosshairs are drawn as MCC draws them, on its double-size canvas: they
 were twice MCC's size (see "HUDs from MCC maps"). Maps converted before
 need converting again.
+From 1.199: no texture is halved past 256 px for the 47 MB limit (128 px
+for the texture memory target), and a map the cuts can't bring under
+47 MB is built for the big-map limit with nothing cut, rather than cut
+as far as they go and built for it anyway (see "Size limit").
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

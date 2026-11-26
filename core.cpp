@@ -2311,9 +2311,12 @@ std::string tag_path_noext(const fs::path &rel) {
 }
 
 bool prepare_for_xbox(Job &job, std::string &err);
-size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard = true);
+size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard = true, int floor = 256);
+size_t texture_halving_potential(Job &job, bool stock, int floor = 256);
+size_t sound_shrink_potential(Job &job);
+size_t dialogue_bytes(Job &job);
 size_t shrink_sounds_to_fit(Job &job, size_t needed, bool mono, std::vector<std::string> &names);
-size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::string> &names);
+size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::string> &names, int floor = 256);
 size_t drop_dialogue(Job &job, std::vector<std::string> &names);
 size_t harder_animations(Job &job, int &anims, double &worst);
 int drop_detail_objects(Job &job);
@@ -2430,7 +2433,7 @@ static bool measure_xbox_memory(const fs::path &map, XboxMemoryUse &u) {
     u.texture_mb = tex_bytes / 1048576.0;
     return true;
 }
-size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested);
+size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested, int floor);
 // Over the texture target: where the texture memory goes (the map's own, Bungie's, the HUD's and menus'), and the
 // biggest bitmaps with why each one is still that big.
 static std::string texture_breakdown(Job &job, const XboxMemoryUse &use) {
@@ -2452,8 +2455,8 @@ static std::string texture_breakdown(Job &job, const XboxMemoryUse &use) {
         std::string why = ui ? "the HUD's or menus' (left as made)"
                         : stock ? "Bungie's (left as made)"
                         : own.empty() ? "not found"
-                        : shrink_bitmap_tag(own / from_u8(t), false, false) == 0
-                              ? "can't be halved: a sprite sheet, cube map, 3D or interface bitmap, or already small"
+                        : shrink_bitmap_tag(own / from_u8(t), false, false, 128) == 0
+                              ? "can't be halved: a sprite sheet, cube map, 3D or interface bitmap, or already 128 px (not halved past that)"
                               : "the map's own, could be halved further";
         char b[48];
         snprintf(b, sizeof b, " %.1f MB", sorted[i].first);
@@ -3843,6 +3846,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
     std::string out;
     int shrink_rounds = 0, sound_rounds = 0, stock_rounds = 0;
     bool dialogue_dropped = false, anims_harder = false, details_dropped = false;
+    bool halving_weighed = false;   // (whether halving textures can bring the map to the standard size limit)
     bool shrink_hopeless = false;
     int texture_rounds = 0;
     bool texture_hopeless = false;
@@ -3941,8 +3945,8 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
                         // there anyway; when it falls short, the next ones take those too: over the target, the Xbox's
                         // texture cache overflows where many are in view, Halo 1 Unlimited's "YOU GOT STABBED")
                         bool hard = texture_rounds > 0;
-                        size_t saved = shrink_textures_to_fit(job, need, n, hard);
-                        if (saved == 0 && !hard) saved = shrink_textures_to_fit(job, need, n, hard = true);
+                        size_t saved = shrink_textures_to_fit(job, need, n, hard, 128);
+                        if (saved == 0 && !hard) saved = shrink_textures_to_fit(job, need, n, hard = true, 128);
                         if (saved > 0) {
                             job.cut = true;
                             texture_rounds++;
@@ -4004,6 +4008,33 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             performance = performance_lines(job);
             cmd = make_cmd();
             continue;
+        }
+        // Cut only for the standard limit when the cuts get the map under it: what could its long sounds at 22 kHz and
+        // mono, leaving out what the AI says, and halving its textures (and, "Also shrink Bungie's content", Bungie's)
+        // down to 256 px at the least save? Not enough, and the big-map limit is there for it: built for that instead,
+        // nothing cut (Precipice came out 54.8 MB after four rounds of Bungie's walls halved to mush, and went to the
+        // big-map limit anyway).
+        if (std::regex_search(out, tb, too_big) && job.target == Game::Xbox && cfg.xbox_shrink && size_limit <= 0 && !campaign &&
+            cfg.xbox_overflow_mb > 0 && !halving_weighed && std::atof(tb[1].str().c_str()) <= cfg.xbox_overflow_mb) {
+            halving_weighed = true;
+            const double over = std::atof(tb[1].str().c_str()) - std::atof(tb[2].str().c_str());
+            const size_t need = (size_t)(over * 1048576.0) + 256 * 1024;
+            const size_t sounds = sound_shrink_potential(job), talk = dialogue_bytes(job),
+                         own = texture_halving_potential(job, false), stock = cfg.xbox_shrink_stock ? texture_halving_potential(job, true) : 0;
+            if (sounds + talk + own + stock < need) {
+                size_limit = cfg.xbox_overflow_mb;
+                char buf[500];
+                snprintf(buf, sizeof buf, "[size] %s MB is over the standard Xbox's %s MB, and the cuts that could bring it there "
+                                          "(long sounds at 22 kHz and mono, the AI's dialogue left out, %s textures halved down to "
+                                          "256 px) could save at most %.1f MB of the %.1f MB it needs, so it's built for the big-map "
+                                          "limit (%.0f MB, a modded Xbox) with nothing cut",
+                         tb[1].str().substr(0, 5).c_str(), tb[2].str().substr(0, 5).c_str(),
+                         cfg.xbox_shrink_stock ? "its and Bungie's" : "its own", (sounds + talk + own + stock) / 1048576.0, over,
+                         cfg.xbox_overflow_mb);
+                job.note(buf);
+                cmd = make_cmd();
+                continue;
+            }
         }
         // Over the limit: long stereo sounds at 44.1 kHz go to 22.05 kHz first (half each, and music is most of a
         // big map), then, if that isn't enough, stereo 22 kHz ones go mono; before any texture is halved.
@@ -5469,10 +5500,11 @@ static bool halve_unlike_mip(std::string &data, int w, int h, int fmt, int &mips
 }
 
 // Halve a .bitmap tag's 2D textures by dropping their largest mip level (cut-out ones: halve_cutout; a next level
-// unlike the texture: halve_unlike_mip).
+// unlike the texture: halve_unlike_mip). `floor`: none is halved to less than that on its longest side (the size
+// limit's and texture target's halvings: 256 and 128 px, so nothing turns to mush).
 // Layout: 64-byte header, Bitmap (108), color plate data, pixel data, sequences (64 each),
 // their sprites (32 each), bitmap data entries (48 each). Returns bytes saved (0 = unchanged).
-size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested = false) {
+size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested = false, int floor = 32) {
     std::string b;
     {
         std::ifstream f(p, std::ios::binary);
@@ -5502,7 +5534,7 @@ size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested = fals
         if (off + (size_t)sz > pix.size()) return 0;
         std::string data = pix.substr(off, sz);
         bool pow2 = flags & 1, swizzled = flags & 8, linear = flags & 16;
-        if (full && pow2 && !swizzled && !linear && mips >= 1 && w >= 64 && h >= 64) {
+        if (full && pow2 && !swizzled && !linear && mips >= 1 && w >= 64 && h >= 64 && std::max(w, h) / 2 >= floor) {
             size_t m0 = mip_bytes(w, h, fmt);
             if (m0 < data.size()) {
                 int nw = w, nh = h, nf = fmt, nm = mips;
@@ -5534,8 +5566,38 @@ size_t shrink_bitmap_tag(const fs::path &p, bool write, bool alpha_tested = fals
     return saved;
 }
 
+// What halving a .bitmap tag's 2D textures again and again, down to `floor` px on their longest side, could save at
+// most (shrink_bitmap_tag's rules, each halving dropping the largest level).
+static size_t bitmap_halving_potential(const fs::path &p, int floor) {
+    std::string b;
+    {
+        std::ifstream f(p, std::ios::binary);
+        b.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    const size_t S = 64;
+    if (b.size() < S + 108 || b.compare(36, 4, "bitm") != 0 || be16(b, S) != 0) return 0;
+    uint32_t cp = be32(b, S + 28), pp = be32(b, S + 48), nseq = be32(b, S + 84), nbd = be32(b, S + 96);
+    size_t pp_off = S + 108 + (size_t)cp, seq_off = pp_off + pp, o = seq_off + 64 * (size_t)nseq;
+    if (o > b.size()) return 0;
+    for (uint32_t i = 0; i < nseq; i++) o += 32 * (size_t)be32(b, seq_off + 64 * i + 52);
+    const size_t bd_off = o;
+    if (bd_off + 48 * (size_t)nbd != b.size()) return 0;
+    size_t saved = 0;
+    for (uint32_t i = 0; i < nbd; i++) {
+        size_t e = bd_off + 48 * i;
+        int w = be16(b, e + 4), h = be16(b, e + 6), type = be16(b, e + 10), fmt = be16(b, e + 12), flags = be16(b, e + 14);
+        int mips = be16(b, e + 20);
+        if (type != 0 || !mip_bytes(4, 4, fmt) || !(flags & 1) || (flags & 8) || (flags & 16)) continue;
+        while (mips >= 1 && w >= 64 && h >= 64 && std::max(w, h) / 2 >= floor) {
+            saved += mip_bytes(w, h, fmt);
+            w /= 2, h /= 2, mips--;
+        }
+    }
+    return saved;
+}
+
 // Halve the map's own (non-stock) textures, largest first, until `needed` bytes are saved.
-size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard);
+size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard, int floor);
 
 // MCC (H1A-EK) can store textures as BC7, which Xbox and Custom Edition don't support. Both BC7 and
 // DXT store 4x4-pixel blocks, so each block is decoded and re-encoded on its own: as DXT5, or as DXT1
@@ -17011,7 +17073,7 @@ size_t drop_dialogue(Job &job, std::vector<std::string> &names) {
 // Bungie's content the map uses (the Xbox tags'), shrunk on edited copies in fixes: round 0 their long stereo 44.1 kHz
 // sounds to 22.05 kHz, round 1 long stereo 22.05 kHz ones to mono, rounds 2 on their textures halved (the biggest saving
 // first; not the HUD's or menus'). What it saved; `names` the tags.
-size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::string> &names) {
+size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::string> &names, int floor) {
     if (job.overlay.empty()) return 0;
     std::vector<std::string> deps = content_dependencies(job);
     struct Cand { size_t saves; std::string tag; };
@@ -17034,7 +17096,7 @@ size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::
             std::string l = "/" + dep;
             for (auto &c : l) c = (char)tolower((unsigned char)c);
             if (l.find("/ui/") != std::string::npos || l.find("/hud") != std::string::npos) continue;   // HUD and menus
-            size_t s = shrink_bitmap_tag(own / from_u8(dep), false);
+            size_t s = shrink_bitmap_tag(own / from_u8(dep), false, false, floor);
             if (s) cands.push_back({s, dep});
         }
     }
@@ -17050,7 +17112,7 @@ size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::
             saved += c.saves;
             match_track_partners(job, deps, c.tag, mono, names);
         } else {
-            size_t s = shrink_bitmap_tag(ed / from_u8(c.tag), true, job.alpha_tested.count(c.tag) > 0);
+            size_t s = shrink_bitmap_tag(ed / from_u8(c.tag), true, job.alpha_tested.count(c.tag) > 0, floor);
             if (!s) continue;
             saved += s;
         }
@@ -17059,7 +17121,7 @@ size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::
     return saved;
 }
 
-size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard) {
+size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard, int floor) {
     // Only textures the map actually uses.
     std::vector<std::string> deps = content_dependencies(job);
     std::map<std::string, ModelTexture> kinds = model_textures(job, deps);
@@ -17074,7 +17136,7 @@ size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard) {
         if (l.find("/ui/") != std::string::npos || l.find("/hud") != std::string::npos) continue; // HUD and menus
         fs::path p = job.source / from_u8(dep);
         if (!fs::exists(p)) continue;
-        size_t s = shrink_bitmap_tag(p, false);
+        size_t s = shrink_bitmap_tag(p, false, false, floor);
         auto k = kinds.find(dep);
         if (s) cands.push_back({k != kinds.end() && k->second.close, s, dep});
     }
@@ -17087,10 +17149,73 @@ size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard) {
     size_t saved = 0;
     for (auto &c : cands) {
         if (saved >= needed || (c.close && spare_close)) break;
-        saved += shrink_bitmap_tag(job.source / from_u8(c.tag), true, job.alpha_tested.count(c.tag) > 0);
+        saved += shrink_bitmap_tag(job.source / from_u8(c.tag), true, job.alpha_tested.count(c.tag) > 0, floor);
         count++;
     }
     return saved;
+}
+
+// What halving the map's own textures (`stock`: Bungie's it uses) down to `floor` px could save at most, with the
+// textures shrink_textures_to_fit (shrink_stock_to_fit) would take.
+size_t texture_halving_potential(Job &job, bool stock, int floor) {
+    size_t total = 0;
+    for (auto &dep : content_dependencies(job)) {
+        if (!has_suffix(dep, ".bitmap")) continue;
+        std::string l = "/" + dep;
+        for (auto &c : l) c = (char)tolower((unsigned char)c);
+        if (l.find("/ui/") != std::string::npos || l.find("/hud") != std::string::npos) continue;   // HUD and menus
+        const bool bungies = !job.overlay.empty() && fs::exists(job.overlay / from_u8(dep));
+        if (stock) {
+            fs::path own = job.owner(dep);
+            if (bungies && !own.empty() && (own == job.overlay || own == job.fixes)) total += bitmap_halving_potential(own / from_u8(dep), floor);
+        } else if (!bungies && !fs::exists(job.fixes / from_u8(dep)) && fs::exists(job.source / from_u8(dep))) {
+            total += bitmap_halving_potential(job.source / from_u8(dep), floor);
+        }
+    }
+    return total;
+}
+
+// What shrink_sounds_to_fit could save at most: the map's own long stereo sounds at 44.1 kHz to 22.05 kHz (half),
+// then those and its long stereo 22.05 kHz ones mono (half again).
+size_t sound_shrink_potential(Job &job) {
+    size_t total = 0;
+    for (auto &dep : content_dependencies(job)) {
+        if (!has_suffix(dep, ".sound") || fs::exists(job.fixes / from_u8(dep))) continue;
+        if (!job.overlay.empty() && fs::exists(job.overlay / from_u8(dep))) continue;
+        fs::path p = job.source / from_u8(dep);
+        SndTag t;
+        if (!fs::exists(p) || !read_sound_tag(p, t) || t.channels != 2) continue;
+        size_t bytes = 0;
+        for (auto &rg : t.ranges)
+            for (auto &pm : rg.perms) bytes += pm.data.size();
+        if (bytes < 1048576) continue;
+        if (t.rate == 44100) total += bytes / 2 + bytes / 4;
+        else if (t.rate == 22050) total += bytes / 2;
+    }
+    return total;
+}
+
+// The sounds only the units' dialogue plays (drop_dialogue leaves them out), in bytes as their tags are.
+size_t dialogue_bytes(Job &job) {
+    std::vector<std::string> deps = content_dependencies(job);
+    std::set<std::string> talk, other;
+    for (auto &dep : deps) {
+        fs::path own = job.owner(dep);
+        if (own.empty()) continue;
+        std::ifstream f(own / from_u8(dep), std::ios::binary);
+        std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        const bool dialogue = has_suffix(dep, ".dialogue");
+        for (auto &r : tag_file_references(data))
+            if (has_suffix(r, ".sound")) (dialogue ? talk : other).insert(r);
+    }
+    size_t total = 0;
+    for (auto &snd : talk) {
+        if (other.count(snd)) continue;
+        fs::path own = job.owner(snd);
+        std::error_code ec;
+        if (!own.empty()) total += (size_t)fs::file_size(own / from_u8(snd), ec);
+    }
+    return total;
 }
 
 // Multiplayer vehicles the app knows about. A placed vehicle without a slot of its own becomes the
