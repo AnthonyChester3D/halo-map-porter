@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.200"
+#define HMP_VERSION L"1.201"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3760,6 +3760,12 @@ static void open_batch() {
                 Result r;
                 std::error_code ex;
                 fs::file_time_type started = fs::file_time_type::clock::now();   // (what it writes is newer: a failure keeps only what's older)
+                // (one an earlier batch found protected goes back where it was, to be tried again: from 1.201 the common
+                // kind converts, and one that's still protected goes back into "Map Protected (Fail)")
+                if (!fs::exists(j.in, ex) && fs::exists(j.in.parent_path() / L"Map Protected (Fail)" / j.in.filename(), ex)) {
+                    fs::rename(j.in.parent_path() / L"Map Protected (Fail)" / j.in.filename(), j.in, ex);
+                    if (!ex) log("Found protected by an earlier batch: moved back from \"Map Protected (Fail)\" to be tried again");
+                }
                 if (!fs::exists(j.in, ex)) {   // (gone since it was listed: a protected one an earlier batch moved, say)
                     const bool jailed = fs::exists(j.in.parent_path() / L"Map Protected (Fail)" / j.in.filename(), ex);
                     r.error = jailed ? "Found protected by an earlier batch: it's in \"Map Protected (Fail)\" beside where it was."

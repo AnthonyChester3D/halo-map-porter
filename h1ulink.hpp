@@ -26,6 +26,10 @@ bool read_tags(const std::filesystem::path &map, std::vector<TagEntry> &tags, st
 // rifle" weapons): the second and later get "_2", "_3"... in tag array order (never a path the map already has), as the
 // app extracts them. How many were renamed.
 int unique_names(std::vector<TagEntry> &tags);
+// A protected map's scrambled names (its own tags all "<protected>", or a name no file can have: empty, or with < > : "
+// | ? * or a control character): each given "protected\<its index in the tag array>", before unique_names, as the
+// app extracts them and the link file names them. How many were renamed.
+int deprotect_names(std::vector<TagEntry> &tags);
 
 // A resource file an MCC map reads: type 1 its bitmaps.map, 2 its sounds.map.
 struct Resource { uint8_t type = 0; std::filesystem::path file; };

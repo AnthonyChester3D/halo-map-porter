@@ -20519,13 +20519,17 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     // weapon names go by), which can't be extracted apart: the second and later renamed "_2", "_3"... (as the link file
     // names them too). Many more than a few is a protected map's scrambling, left to the check for that.
     std::vector<std::pair<uint32_t, std::string>> name_repairs;   // (tag index, its new path)
+    // (A protected map's own tags all named "<protected>": named again by their place in the tag array, so they can be
+    // extracted, as the link file names them too. Its data is all there: only the names were scrambled.)
+    int deprotected = 0;
     if (in_game == Game::CE || in_game == Game::MCC) {
         std::vector<h1ulink::TagEntry> tg;
         std::string sc;
         if (h1ulink::read_tags(input, tg, sc)) {
             auto orig = tg;
+            deprotected = h1ulink::deprotect_names(tg);
             const int n = h1ulink::unique_names(tg);
-            if (n > 0 && n <= 64)
+            if ((n > 0 && n <= 64) || deprotected > 0)
                 for (size_t i = 0; i < tg.size(); i++)
                     if (tg[i].path != orig[i].path) name_repairs.push_back({(uint32_t)i, tg[i].path});
         }
@@ -20586,8 +20590,16 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     w.seekp((std::streamoff)o);
                     w.write(b, 4);
                 };
-                const uint64_t size = fs::file_size(copy, ec);
+                uint64_t size = fs::file_size(copy, ec);
                 const uint32_t tdo = rd32(0x10), tds = rd32(0x14), arr_ptr = rd32(tdo), base = arr_ptr - 0x28;
+                // (bytes after the header's length, which the game never reads: protected maps carry some, from 8 to
+                // a few hundred KB, cut off first)
+                if (!ec && (uint64_t)tdo + tds == rd32(8) && size > rd32(8)) {
+                    w.close();
+                    fs::resize_file(copy, rd32(8), ec);
+                    w.open(copy, std::ios::binary | std::ios::in | std::ios::out);
+                    size = fs::file_size(copy, ec);
+                }
                 if (!ec && (uint64_t)tdo + tds == size && rd32(8) == size) {
                     std::string block;
                     for (auto &[i, p] : name_repairs) {
@@ -20602,9 +20614,14 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     wr32(8, (uint32_t)(size + block.size()));
                     std::string list;
                     for (size_t k = 0; k < name_repairs.size() && k < 4; k++) list += (k ? ", " : "") + name_repairs[k].second;
-                    job.note("[fix]  " + std::to_string(name_repairs.size()) + " of the map's tags shared a path with another of " +
-                             "their kind (which MCC allows; they can't be extracted apart): renamed " + list +
-                             (name_repairs.size() > 4 ? ", ..." : ""));
+                    if (deprotected)
+                        job.note("[fix]  the map is protected: " + std::to_string(deprotected) + " of its own tags had their names "
+                                 "scrambled (\"<protected>\"), its data all there: named \"protected\\<number>\" by their place in "
+                                 "the map, as its link file names them, so it can be taken apart and built again");
+                    else
+                        job.note("[fix]  " + std::to_string(name_repairs.size()) + " of the map's tags shared a path with another of " +
+                                 "their kind (which MCC allows; they can't be extracted apart): renamed " + list +
+                                 (name_repairs.size() > 4 ? ", ..." : ""));
                 } else {
                     job.note("[fix]  the map's tags that share a path couldn't be renamed (its tag data doesn't end the file)");
                 }

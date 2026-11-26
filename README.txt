@@ -2543,6 +2543,8 @@ Precipice's CMT bipeds snapped to a T-pose for a flinch's few ticks
 (s-ping front gut). An overlay with zero rotations and nothing to make
 them from has them turn nothing instead, and any other animation with
 them is named in a warning.
+From 1.201: protected maps whose own tags were all renamed "<protected>"
+convert (and link): see "This map is protected".
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
@@ -3013,7 +3015,12 @@ Framerate drops or stutters while turning (Xbox)
 "This map is protected"
     Some Custom Edition maps are "protected": the author scrambled the
     tag names so the map can't be taken apart, and converting needs them.
-    Use an unprotected copy instead (for example the map's MCC release).
+    From 1.201 the common kind converts: the map's own tags all renamed
+    "<protected>" (every protected map in the archive's 134 is that kind;
+    its data is all there). They're named "protected\<number>" by their
+    place in the map, which the link file does too, so such a map can still
+    be linked. A map scrambled some other way still gives this message:
+    use an unprotected copy instead (for example the map's MCC release).
 
 "Xbox output needs Xbox stock tags"
     Settings tab: set the Xbox tags folder (or the Xbox maps folder).
