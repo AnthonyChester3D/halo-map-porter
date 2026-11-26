@@ -2315,6 +2315,8 @@ size_t shrink_textures_to_fit(Job &job, size_t needed, int &count, bool hard = t
 size_t shrink_sounds_to_fit(Job &job, size_t needed, bool mono, std::vector<std::string> &names);
 size_t shrink_stock_to_fit(Job &job, size_t needed, int round, std::vector<std::string> &names);
 size_t drop_dialogue(Job &job, std::vector<std::string> &names);
+size_t harder_animations(Job &job, int &anims, double &worst);
+int drop_detail_objects(Job &job);
 void restrict_to_xbox_mp(Job &job, const fs::path &xsrc);
 void drop_dead_placements(Job &job, const fs::path &xsrc);
 static void pin_encounter_bsps(Job &job, const fs::path &xsrc);
@@ -3840,7 +3842,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
     }
     std::string out;
     int shrink_rounds = 0, sound_rounds = 0, stock_rounds = 0;
-    bool dialogue_dropped = false;
+    bool dialogue_dropped = false, anims_harder = false, details_dropped = false;
     bool shrink_hopeless = false;
     int texture_rounds = 0;
     bool texture_hopeless = false;
@@ -4132,6 +4134,64 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             continue;
         }
         if (std::regex_search(out, tb, tag_space) && job.target == Game::Xbox) measure_for_window();
+        const std::string needs = std::regex_search(out, tb, tag_space)
+                                      ? "needs " + tb[1].str().substr(0, 5) + " MB of the Xbox's " + tb[2].str().substr(0, 5) + " MB of tag memory"
+                                      : "";
+        // Then what only makes it faster or finer, least missed first, before anything a player would miss: the
+        // level's own subclusters back (the smaller ones the app made add to its BSP's memory)...
+        if (!needs.empty() && job.target == Game::Xbox && !job.chunk_backups.empty()) {
+            for (auto &[p, b] : job.chunk_backups) std::ofstream(p, std::ios::binary | std::ios::trunc) << b;
+            job.chunk_backups.clear();
+            job.chunk_bytes = 0;
+            job.note("[portals] the map " + needs + ", so the levels' smaller subclusters went back to their own");
+            performance = performance_lines(job);
+            cmd = make_cmd();
+            continue;
+        }
+        // ...its animations compressed harder (those compressed already too)...
+        if (!needs.empty() && job.target == Game::Xbox && !anims_harder && cfg.xbox_compress_animations >= 1 && !cfg.xbox_perfect) {
+            anims_harder = true;
+            int n = 0;
+            double worst = 0;
+            const size_t saved = harder_animations(job, n, worst);
+            if (n) {
+                job.cut = true;
+                char buf[160];
+                snprintf(buf, sizeof buf, "%d animations compressed harder (saved about %.2f MB; the farthest any bone end moves for it: %.1f mm)",
+                         n, saved / 1048576.0, worst * 3048.0);
+                job.note("[anim] the map " + needs + "; " + buf);
+                cmd = make_cmd();
+                continue;
+            }
+        }
+        // ...the level's detail objects (grass and pebbles) left out...
+        if (!needs.empty() && job.target == Game::Xbox && !details_dropped) {
+            details_dropped = true;
+            const int n = drop_detail_objects(job);
+            if (n) {
+                job.cut = true;
+                job.note("[shrink] the map " + needs + "; left out the detail objects (the grass and pebbles drawn near the player) of " +
+                         std::to_string(n) + (n == 1 ? " BSP" : " BSPs"));
+                cmd = make_cmd();
+                continue;
+            }
+        }
+        // ...and what the AI says (their dialogue's sounds take tag memory too).
+        if (!needs.empty() && job.target == Game::Xbox && !dialogue_dropped) {
+            dialogue_dropped = true;
+            std::vector<std::string> names;
+            drop_dialogue(job, names);
+            if (!names.empty()) {
+                job.cut = true;
+                std::string list;
+                for (size_t i = 0; i < names.size() && i < 6; i++) list += (i ? ", " : "") + fs::path(from_u8(names[i])).stem().u8string();
+                if (names.size() > 6) list += " and " + std::to_string(names.size() - 6) + " more";
+                job.note("[shrink] the map " + needs + "; left out what the AI says (" + std::to_string(names.size()) +
+                         (names.size() == 1 ? " character's" : " characters'") + " dialogue: they don't talk): " + list);
+                cmd = make_cmd();
+                continue;
+            }
+        }
         if (std::regex_search(out, tb, tag_space) && job.target == Game::Xbox && drop_kept_vehicles(job)) {
             job.cut = true;
             cmd = make_cmd();
@@ -4154,7 +4214,25 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
                            "ticked, and set \"Other custom ones\" to an Xbox weapon (each custom weapon's model, effects, projectiles "
                            "and animations take memory). "
                            "If that isn't enough, the map needs a simpler BSP or fewer custom objects.";
-            r.error += size_breakdown(job);
+            // where it goes: the map built again without the limit, and read
+            std::string where;
+            if (job.target == Game::Xbox) {
+                std::vector<std::string> c = cmd;
+                fs::path mout = job.work / "tag_memory.map";
+                for (size_t i = 0; i + 1 < c.size(); i++) if (c[i] == "-o") c[i + 1] = u8(mout);
+                c.insert(std::find(c.begin(), c.end(), "-o"), {"-T", "128M"});
+                if (std::find(c.begin(), c.end(), "-E") == c.end()) c.insert(std::find(c.begin(), c.end(), "-o"), "-E");
+                job.log("Measuring where the map's tag memory goes...");
+                std::string mo;
+                if (run_process(c, mo) == 0) where = maptrim::tag_memory_report(mout);
+                std::error_code ec;
+                fs::remove(mout, ec);
+                if (!where.empty()) {
+                    std::istringstream ls(where);
+                    for (std::string l; std::getline(ls, l);) job.log(l);
+                }
+            }
+            r.error += where.empty() ? size_breakdown(job) : "\n" + where;
             return r;
         }
         // A tag Invader couldn't extract from the map (its data out of bounds: Ambry's plasma cannon's first-person model)
@@ -8536,6 +8614,56 @@ static std::vector<std::string> content_dependencies(Job &job) {
     // its armour's textures (Halo 3's Mark VI, 16 MB on [h3]new_mombasa) and the multiplayer weapons are the map's too)
     if (!job.owner("globals/globals.globals").empty()) add("globals/globals.globals");
     return deps;
+}
+
+// A map over the Xbox's tag memory: its animations compressed harder (animcomp level 3: within 0.5 degrees and
+// 0.001 units a track), those compressed already too (from their frames, which the tags keep; the Xbox's own from what
+// their compressed data plays). What that saves of the tag memory; `anims` how many, `worst` the farthest a bone end
+// moves for it (world units). Edited copies, your Xbox tags as they are.
+size_t harder_animations(Job &job, int &anims, double &worst) {
+    size_t before = 0, after = 0;
+    for (auto &dep : content_dependencies(job)) {
+        if (!has_suffix(dep, ".model_animations")) continue;
+        fs::path own = job.owner(dep);
+        tagfile::EditTag ed;
+        if (own.empty() || !ed.load(own / from_u8(dep))) continue;
+        animcomp::GraphResult r = animcomp::compress_graph(ed.root(), 3, true);
+        if (!r.compressed) continue;
+        fs::path dst = editable_owner(job, dep, true);
+        if (dst.empty() || !ed.save(dst / from_u8(dep))) continue;
+        anims += r.compressed;
+        before += r.before;
+        after += r.after;
+        worst = std::max(worst, r.worst);
+    }
+    return before > after ? before - after : 0;
+}
+
+// A map over the Xbox's tag memory: the level's detail objects (the grass and pebbles its BSPs scatter, drawn only
+// near the player) left out: each BSP's list of them emptied, and the scenario's palette of their collections (whose
+// tags and textures then aren't in the map). How many BSPs had them. Edited copies, your Xbox tags as they are.
+int drop_detail_objects(Job &job) {
+    int n = 0;
+    auto count = [&](const fs::path &dir, const std::string &tag, const char *block) {
+        auto c = edit_lines(job, dir, tag, {"-C", block});
+        return c.empty() ? 0 : std::atoi(c[0].c_str());
+    };
+    for (auto &dep : content_dependencies(job)) {
+        if (!has_suffix(dep, ".scenario_structure_bsp")) continue;
+        fs::path own = job.owner(dep);
+        if (own.empty() || count(own, dep, "detail_objects") <= 0) continue;
+        fs::path ed = editable_owner(job, dep, true);
+        bool ok = false;
+        if (!ed.empty()) edit_lines(job, ed, dep, {"-E", "detail_objects[*]"}, &ok);
+        if (ok) n++;
+    }
+    const std::string scen = job.scenario + ".scenario";
+    fs::path own = job.owner(scen);
+    if (n && !own.empty() && count(own, scen, "detail_object_collection_palette") > 0) {
+        fs::path ed = editable_owner(job, scen, true);
+        if (!ed.empty()) edit_lines(job, ed, scen, {"-E", "detail_object_collection_palette[*]"});
+    }
+    return n;
 }
 
 void xbox_content_passes(Job &job) {

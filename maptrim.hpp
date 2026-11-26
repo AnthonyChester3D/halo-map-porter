@@ -34,4 +34,10 @@ struct Result {
 // Every pointer in each BSP is checked first: one Invader's --optimize pointed outside its BSP is put right (bsp_fixed);
 // one that can't be is `bsp_error`.
 Result trim_scripts(const fs::path &map, uint64_t tag_space = 0, uint32_t spare = 256, bool trim = true);
+
+// Where a built Xbox map's tag memory goes, as lines for a report (each ending in a newline): its tag data by kind of
+// tag (blocks and data walked once each, as the map stores them) and its biggest tags and scenario parts, and its
+// BSPs, with the largest one's blocks (the tag memory a map needs is its tag data and its largest BSP). Empty if the
+// map can't be read.
+std::string tag_memory_report(const fs::path &map);
 }   // namespace maptrim

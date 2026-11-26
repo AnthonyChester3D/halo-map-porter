@@ -932,6 +932,14 @@ Levels of detail (LODs)
   still in the tag (an MCC tagset's) gets them back, whatever the
   setting. The log's [anim] line gives the tag
   memory before and after, and the farthest any bone end moved.
+  A map still over the Xbox's tag memory with its animations compressed
+  (either setting) has them compressed harder again before anything of
+  the map's is left out (from 1.197): 0.5 degrees / 0.001 units (3 mm),
+  a bone end up to 1.5 cm further off than the rounding alone, the ones
+  already compressed too (from their frames, which the tags keep). The
+  stock characters come out a fifth to a quarter smaller than compressed
+  (a marine's 675 KB > 512 KB); a fast move can be a centimetre or two
+  off at a hand. The [anim] line says it.
   Blood Gulch (the Xbox's own animations): tag memory 8.1 MB > 7.6 MB
   (harder 7.5 MB). Precipice with its own weapons: 1.1 MB of animations >
   674 KB. Posing a bone from keyframes takes the Xbox a little more work
@@ -2474,6 +2482,17 @@ kept for it, so the next batch builds those parts straight away); one
 that doesn't fit in parts either says why (a BSP over on its own needs
 its content cut first). Its status reads "Done (a campaign level: not
 linked)".
+From 1.197: a map over the Xbox's 22 MB of tag memory gives up more
+before it fails (or, a campaign level, goes to parts): after Invader's
+optimize option and the lower-detail versions, the smaller subclusters
+the app made, then its animations compressed harder, then the level's
+detail objects, then what the AI says, a rebuild after each (see "The map
+needs more memory than Xbox has for it"). One that still doesn't fit says
+where its tag memory goes, by kind of tag, its biggest tags and the
+largest BSP's blocks, from a build without the limit, instead of where
+the file's size goes. (Identical animations in different graphs aren't
+merged on top of that: Invader's optimize option already stores every
+identical block once, so a map built with it has none left twice.)
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
@@ -2920,8 +2939,17 @@ Xbox hangs on "loading level"
     help. When a
     map is over, the app first rebuilds it with Invader's optimize option,
     which stores identical data only once (the log says "[optimize]"; the
-    build takes longer). If it's still over, the map needs a simpler BSP or
-    fewer custom weapons and objects.
+    build takes longer). If it's still over, it gives up what's missed
+    least, a step at a time, rebuilding after each: the lower-detail
+    versions it made, the smaller subclusters it made, its animations
+    compressed harder, the level's detail objects (grass and pebbles), and
+    what the AI says (from 1.197; then any vehicle types the options kept).
+    If it's still over, the map needs a simpler BSP or fewer custom
+    weapons and objects, and the message says where the tag memory goes:
+    the map is built once more without the limit, and its tag data is
+    listed by kind (animations, models' vertices, sounds, the scenario...)
+    with its biggest tags and scenario parts, and the largest BSP by its
+    blocks (lightmaps, collision...).
 
 Xbox freezes when something comes into view, or as the match starts
     Usually a shader the Xbox can't draw. Build with the latest version

@@ -440,27 +440,33 @@ static int h1u_calls(std::string &d, size_t nodes, uint32_t count, size_t string
     return made;
 }
 
-Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, bool trim) {
-    Result r;
-    std::string raw, d;
+// A built map's file, unpacked (`packed`: it was compressed).
+static bool read_map(const fs::path &map, std::string &d, bool &packed, std::string &error) {
+    std::string raw;
     if (!read_file(map, raw) || raw.size() < kHeader || raw.compare(0, 4, "daeh") != 0 || raw.compare(0x7FC, 4, "toof") != 0) {
-        r.error = "couldn't read the map";
-        return r;
+        error = "couldn't read the map";
+        return false;
     }
     const uint32_t length = get32(raw, 8);
-    const bool packed = raw.size() < length;
+    packed = raw.size() < length;
     if (packed) {
         d = raw.substr(0, kHeader);
         std::string body;
         if (!inflate::zlib((const uint8_t *)raw.data() + kHeader, raw.size() - kHeader, body, length - kHeader) ||
             body.size() != length - kHeader) {
-            r.error = "couldn't unpack the map";
-            return r;
+            error = "couldn't unpack the map";
+            return false;
         }
         d += body;
     } else d = std::move(raw);
-    raw.clear();
-    raw.shrink_to_fit();
+    return true;
+}
+
+Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, bool trim) {
+    Result r;
+    std::string d;
+    bool packed = false;
+    if (!read_map(map, d, packed, r.error)) return r;
 
     // A BSP's pointers that miss it (Invader's --optimize: repair_bsps) put right first; one that can't be fails the map.
     {
@@ -616,6 +622,177 @@ Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, boo
         return r;
     }
     r.ok = true;
+    return r;
+}
+// tag_memory_report: the bytes of the struct at `a` (in `sp`) and of all it points to there, each block and data once
+// (`seen`), by field of the outermost struct (`by`, under `top`'s name when it's given).
+namespace {
+struct Tally {
+    const std::string &d;
+    std::unordered_set<uint32_t> seen;
+    uint64_t walk(const Space &sp, uint32_t a, int s, std::vector<std::pair<std::string, uint64_t>> *by, const char *top) {
+        const MlStruct &st = kMlStructs[s];
+        if (!sp.has(a) || !sp.has(a + st.size - 1)) return 0;
+        uint64_t sum = 0;
+        const size_t p0 = sp.file + (a - sp.addr);
+        for (unsigned i = 0; i < st.fields; i++) {
+            const MlField &f = kMlFields[st.first + i];
+            uint64_t here = 0;
+            if (f.kind == 1) {
+                const uint32_t n = get32(d, p0 + f.offset), v = get32(d, p0 + f.offset + 4);
+                const MlStruct &e = kMlStructs[f.sub];
+                if (!n || !sp.has(v) || (uint64_t)n * e.size > (uint64_t)sp.addr + sp.size - v || !seen.insert(v).second) continue;
+                here = (uint64_t)n * e.size;
+                for (uint32_t k = 0; k < n; k++) here += walk(sp, v + k * e.size, f.sub, nullptr, nullptr);
+            } else if (f.kind == 2) {
+                const uint32_t n = get32(d, p0 + f.offset), v = get32(d, p0 + f.offset + 12);
+                if (n && sp.has(v) && seen.insert(v).second) here = n;
+            }
+            sum += here;
+            if (by && here) {
+                const std::string name = top ? top : kMlFieldNames[st.first + i];
+                auto it = std::find_if(by->begin(), by->end(), [&](const std::pair<std::string, uint64_t> &x) { return x.first == name; });
+                if (it == by->end()) by->push_back({name, here});
+                else it->second += here;
+            }
+        }
+        return sum;
+    }
+};
+// What a kind of tag is called in the report.
+const char *kind_name(uint32_t g) {
+    switch (g) {
+        case 0x616E7472u: return "animations";
+        case 0x6D6F6465u: case 0x6D6F6432u: return "models";
+        case 0x636F6C6Cu: return "collision models";
+        case 0x736E6421u: return "sounds";
+        case 0x6C736E64u: return "looping sounds";
+        case 0x73636E72u: return "the scenario";
+        case 0x6269746Du: return "bitmaps (their headers)";
+        case 0x65666665u: return "effects";
+        case 0x70617274u: return "particles";
+        case 0x7063746Cu: return "particle systems";
+        case 0x6A707421u: return "damage";
+        case 0x70726F6Au: return "projectiles";
+        case 0x77656170u: return "weapons";
+        case 0x76656869u: return "vehicles";
+        case 0x62697064u: return "bipeds";
+        case 0x61637472u: case 0x61637476u: return "actors";
+        case 0x75646C67u: return "AI dialogue";
+        case 0x7363656Eu: return "scenery";
+        case 0x6D616368u: case 0x6374726Cu: case 0x6C696669u: return "machines and controls";
+        case 0x70687973u: return "physics";
+        case 0x666F6E74u: return "fonts";
+        case 0x75737472u: case 0x73747223u: case 0x686D7420u: return "text";
+        case 0x756E6869u: case 0x77706869u: case 0x67726869u: case 0x68756467u: case 0x68756423u: case 0x6D657472u: return "HUD";
+        case 0x736F736Fu: case 0x73656E76u: case 0x73636869u: case 0x73636578u: case 0x73776174u: case 0x73676C61u:
+        case 0x736D6574u: case 0x73706C61u: case 0x736F7472u: case 0x73686472u: return "shaders";
+        case 0x646F6263u: return "detail objects";
+        case 0x6C656E73u: case 0x6C696768u: case 0x6D677332u: case 0x676C7721u: return "lights and flares";
+        case 0x636F6E74u: return "contrails";
+        case 0x64656361u: return "decals";
+        case 0x6D617467u: return "globals";
+        case 0x44654C61u: case 0x536F756Cu: return "menus";
+        case 0x73627370u: return "level geometry (BSP)";
+        default: return nullptr;
+    }
+}
+std::string mb(uint64_t b) {
+    char t[32];
+    snprintf(t, sizeof t, "%.2f MB", b / 1048576.0);
+    return t;
+}
+// "a 1.20 MB, b 0.80 MB, ..." for the biggest (those under `least` left out), at most `most`.
+std::string list(std::vector<std::pair<std::string, uint64_t>> v, size_t most, uint64_t least) {
+    std::stable_sort(v.begin(), v.end(), [](const std::pair<std::string, uint64_t> &a, const std::pair<std::string, uint64_t> &b) { return a.second > b.second; });
+    std::string r;
+    for (size_t i = 0; i < v.size() && i < most && v[i].second >= least; i++) r += (r.empty() ? "" : ", ") + v[i].first + " " + mb(v[i].second);
+    return r;
+}
+}   // namespace
+
+std::string tag_memory_report(const fs::path &map) {
+    std::string d, error;
+    bool packed = false;
+    if (!read_map(map, d, packed, error)) return "";
+    Walk w(d);
+    if (!w.problem.empty()) return "";
+    Tally t{d, {}};
+    const size_t to = w.tags.file;
+    const uint32_t index = get32(d, to), count = get32(d, to + 12);
+    std::vector<std::pair<std::string, uint64_t>> kinds, tags;
+    uint64_t walked = 0, paths = 0;
+    for (uint32_t k = 0; k < count; k++) {
+        const size_t e = w.pos(index) + (size_t)k * 0x20;
+        const uint32_t group = get32(d, e), path = get32(d, e + 0x10), data = get32(d, e + 0x14);
+        std::string name = w.tags.has(path) ? std::string(d.c_str() + w.pos(path)) : "";
+        paths += name.size() + 1;
+        if (!w.tags.has(data)) continue;
+        const MlGroup *g = std::find_if(std::begin(kMlGroups), std::end(kMlGroups), [&](const MlGroup &x) { return x.fourcc == group; });
+        if (g == std::end(kMlGroups) || !t.seen.insert(data).second) continue;
+        const uint64_t b = kMlStructs[g->root].size + t.walk(w.tags, data, g->root, nullptr, nullptr);
+        walked += b;
+        const char *kn = kind_name(group);
+        char cc[5] = {(char)(group >> 24), (char)(group >> 16), (char)(group >> 8), (char)group, 0};
+        const std::string kind = kn ? kn : cc;
+        auto it = std::find_if(kinds.begin(), kinds.end(), [&](const std::pair<std::string, uint64_t> &x) { return x.first == kind; });
+        if (it == kinds.end()) kinds.push_back({kind, b});
+        else it->second += b;
+        tags.push_back({name + " (" + kind + ")", b});
+    }
+    const uint64_t index_bytes = (uint64_t)count * 0x20 + paths;
+    if (w.tags.size > walked + index_bytes) kinds.push_back({"the models' vertices and triangles", w.tags.size - walked - index_bytes});
+    kinds.push_back({"tag names and the tag index", index_bytes});
+    // the BSPs (each is in memory on its own, the largest decides)
+    size_t big = 0;
+    for (size_t i = 0; i < w.bsps.size(); i++) if (w.bsps[i].size > w.bsps[big].size) big = i;
+    const uint64_t largest = w.bsps.empty() ? 0 : w.bsps[big].size;
+    std::string r;
+    char head[200];
+    snprintf(head, sizeof head, "Where its tag memory goes (%.2f MB: its tag data and its largest level geometry (BSP), each "
+                                "loaded with the other):\n", (w.tags.size + largest) / 1048576.0);
+    r += head;
+    r += "  Tag data " + mb(w.tags.size) + ": " + list(kinds, 12, 20 * 1024) + ".\n";
+    r += "  Biggest tags: " + list(tags, 8, 0) + ".\n";
+    {
+        const size_t sd = w.scenario();
+        std::vector<std::pair<std::string, uint64_t>> parts;
+        Tally ts{d, {}};
+        if (sd) {
+            int root = -1;
+            for (auto &g : kMlGroups) if (g.fourcc == 0x73636E72u) root = g.root;
+            if (root >= 0) ts.walk(w.tags, (uint32_t)(sd - w.tags.file) + w.tags.addr, root, &parts, nullptr);
+        }
+        for (auto &x : parts)
+            if (x.first == "script syntax data") x.first = "the scripts' node table (as built: the app trims it to what they use)";
+        if (!parts.empty()) r += "  The scenario's biggest parts: " + list(parts, 6, 10 * 1024) + ".\n";
+    }
+    if (!w.bsps.empty()) {
+        // the scenario's names for its BSPs (each entry: its place in the file, size, address, then its reference)
+        std::vector<std::string> names(w.bsps.size());
+        if (const size_t sd = w.scenario()) {
+            const uint32_t n = get32(d, sd + kMlScenarioBsps), a = get32(d, sd + kMlScenarioBsps + 4);
+            for (uint32_t i = 0; n && w.tags.has(a) && i < n; i++) {
+                const size_t e = w.pos(a) + (size_t)i * 32;
+                const uint32_t file = get32(d, e), path = get32(d, e + 20);
+                for (size_t j = 0; j < w.bsps.size(); j++)
+                    if (w.bsps[j].file == file && w.tags.has(path)) names[j] = std::string(d.c_str() + w.pos(path));
+            }
+        }
+        std::vector<std::pair<std::string, uint64_t>> blocks;
+        Tally tb{d, {}};
+        const Space &b = w.bsps[big];
+        const uint64_t own = tb.walk(b, get32(d, b.file), kMlBsp, &blocks, nullptr);
+        for (auto &x : blocks) {
+            if (x.first == "collision bsp") x.first = "collision";
+            else if (x.first == "lightmaps") x.first = "lightmaps (their triangles and materials)";
+        }
+        if (b.size > own) blocks.push_back({"vertices", b.size - own});
+        std::string all;
+        for (size_t i = 0; i < w.bsps.size() && w.bsps.size() > 1; i++) all += (all.empty() ? " (of its " + std::to_string(w.bsps.size()) + ": " : ", ") + mb(w.bsps[i].size);
+        if (!all.empty()) all += ")";
+        r += "  Largest BSP" + (names[big].empty() ? std::string() : " " + names[big]) + " " + mb(b.size) + all + ": " + list(blocks, 10, 20 * 1024) + ".\n";
+    }
     return r;
 }
 }   // namespace maptrim

@@ -446,7 +446,7 @@ std::vector<double> levers(const Clip &c, const std::vector<int> &parent, double
     return len;
 }
 
-GraphResult compress_graph(tagfile::TagNode &root, int level) {
+GraphResult compress_graph(tagfile::TagNode &root, int level, bool again) {
     using namespace tagfile;
     GraphResult r;
     std::vector<TagNode> *anims = block(root, "animations"), *nodes = block(root, "nodes");
@@ -454,8 +454,11 @@ GraphResult compress_graph(tagfile::TagNode &root, int level) {
     std::vector<int> parent;
     if (nodes)
         for (auto &n : *nodes) parent.push_back((int)(int16_t)(uint16_t)get_num(n, "parent node index"));
-    const double angle = (level >= 2 ? 0.2 : 0.05) * kPi / 180, units = level >= 2 ? 0.0004 : 0.0001,
-                 scale = level >= 2 ? 0.002 : 0.0005, slack = level >= 2 ? 0.002 : 0.0003;
+    // (each level's tolerances: a track's angle in degrees, its translation and scale, and how much further off a bone
+    // end may be than the rounding alone puts it)
+    static const double kTol[3][4] = {{0.05, 0.0001, 0.0005, 0.0003}, {0.2, 0.0004, 0.002, 0.002}, {0.5, 0.001, 0.005, 0.005}};
+    const double *tol = kTol[std::clamp(level, 1, 3) - 1];
+    const double angle = tol[0] * kPi / 180, units = tol[1], scale = tol[2], slack = tol[3];
     // Animations played by a value whatever their type: a device's position and power (devices.c: a wheel spinning as
     // a machine's position loops), an object's animations driven by its functions, a vehicle's (steering, velocity,
     // suspension). The engine plays them as it plays an overlay by a value, so they are kept as overlays are.
@@ -503,7 +506,8 @@ GraphResult compress_graph(tagfile::TagNode &root, int level) {
             }
             continue;
         }
-        if ((flags & 1) || level < 1) continue;
+        const bool done = flags & 1;
+        if (level < 1 || (done && !again)) continue;
         Clip c;
         c.frames = (int)get_num(e, "frame count");
         c.nodes = (int)get_num(e, "node count");
@@ -513,9 +517,17 @@ GraphResult compress_graph(tagfile::TagNode &root, int level) {
             c.sc[k] = (uint32_t)get_num(e, "node scale flag data", k);
         }
         std::string *fd = data(e, "frame data"), *def = data(e, "default data"), *info = data(e, "frame info");
-        if (!fd || !def || !info || c.nodes > 64 || !decode_tag_frames(*def, *fd, c)) continue;
+        if (!fd || !info || c.nodes > 64) continue;
+        const size_t off = done ? (size_t)get_num(e, "offset to compressed data") : 0;
+        std::string old;   // (a compressed one's data)
+        if (done) {
+            // compressed again from its frames, when the tag still has them, else from what its compressed data plays
+            if (off > fd->size()) continue;
+            old = fd->substr(off);
+            if (!(off > 0 && def && decode_tag_frames(*def, fd->substr(0, off), c)) && !decode_compressed(old, c)) continue;
+        } else if (!def || !decode_tag_frames(*def, *fd, c)) continue;
         r.animations++;
-        size_t was = info->size() + def->size() + (size_t)get_num(e, "frame size") * c.frames;
+        size_t was = done ? info->size() + old.size() : info->size() + def->size() + (size_t)get_num(e, "frame size") * c.frames;
         r.before += was;
         // the rounding alone (every frame a keyframe), then the tolerances, tighter until within `slack` of it
         auto lev = levers(c, parent, 0.01);
@@ -532,6 +544,14 @@ GraphResult compress_graph(tagfile::TagNode &root, int level) {
             if (err <= floor + slack) best = b;
         }
         if (best.empty() || info->size() + best.size() >= was) { r.after += was; continue; }
+        if (done) {
+            fd->resize(off);
+            *fd += best;
+            r.after += info->size() + best.size();
+            r.compressed++;
+            r.worst = std::max(r.worst, err);
+            continue;
+        }
         set_num(e, "flags", flags | 1);
         set_num(e, "offset to compressed data", (double)fd->size());
         *fd += best;
