@@ -2056,6 +2056,24 @@ HUDs from MCC maps
   those elements are halved. (Without the map, e.g. from your own tags,
   an MCC HUD is told from a Custom Edition one by comparing the stock
   assault rifle HUD with the Xbox's.)
+  MCC's maps keep nearly every HUD's canvas as "480p", 343's own HUDs
+  (laid out on the 960p one) included, so from 1.198 a HUD read as 480p
+  is still taken as 960p when it draws one of 343's stock HUD sheets
+  (four times the Xbox's size, flagged "half hud scale") at what would
+  be twice the Xbox's size on a 480p canvas, or when it's chained to
+  such a HUD (its child HUD, or the HUD it's the child of). Cursed Halo
+  Again's weapon HUDs are 343's, copied: its pistol's bullets and
+  crosshair and its grenade panel came out twice the Xbox's size, the
+  grenade panel in the middle of the top. And MCC draws crosshairs on
+  its 960p canvas whatever the HUD's, as it does numbers, so a 480p
+  HUD's crosshairs are halved again (Cursed Halo's shotgun circle, an
+  unflagged 256x256 texture at 1.55, is 198 of 480 rows high in MCC;
+  CMT's pistol dot, 76 texels at 0.9, now 34 pixels, near the Xbox's
+  28). A pickup icon sheet flagged "half hud scale" and laid out as the
+  Xbox's (343's, or Cursed Halo's, made from it) is shrunk by how many
+  times the Xbox's size its pictures are (343's: four, so a quarter; its
+  icons, the rocket launcher's at the top of the screen, were twice the
+  size).
   MCC also anchors HUDs to the middle of a screen edge (top centre,
   bottom centre, left centre, right centre), which the Xbox doesn't have:
   an anchor it doesn't know draws from the screen's centre with its size
@@ -2493,6 +2511,13 @@ largest BSP's blocks, from a build without the limit, instead of where
 the file's size goes. (Identical animations in different graphs aren't
 merged on top of that: Invader's optimize option already stores every
 identical block once, so a map built with it has none left twice.)
+From 1.198: MCC maps whose HUDs are 343's (copied or their own, drawing
+343's HUD sheets) have them at the Xbox's size again: their weapon HUDs
+(bullets, crosshairs), grenade panels and pickup icons came out twice
+the size (Cursed Halo Again, side by side with MCC). Every MCC map's
+crosshairs are drawn as MCC draws them, on its double-size canvas: they
+were twice MCC's size (see "HUDs from MCC maps"). Maps converted before
+need converting again.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

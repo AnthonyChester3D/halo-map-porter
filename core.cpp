@@ -14781,17 +14781,86 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
         bool own = false;         // anchor_key is the element's own (a weapon HUD's per-element anchor)
     };
     std::map<std::string, bool> half;   // bitmap -> flagged "half hud scale" / "force hud use highres scale"
-    int scaled = 0, high_res = 0, moved = 0, numbers = 0, anchored = 0, copies = 0, tags960 = 0, tags480 = 0, to_edges = 0;
+    int scaled = 0, high_res = 0, moved = 0, numbers = 0, anchored = 0, copies = 0, tags960 = 0, tags480 = 0, to_edges = 0,
+        crosshairs = 0;
     // A map from MCC (its HUDs' canvases were read from it, or its HUDs are laid out as MCC's).
     const bool mcc = job.from == Game::MCC || job.hud_canvas_known || guess;
+    // MCC's maps keep every HUD's canvas as 480p, 343's own HUDs (laid out on the 960p canvas: the master rounds HUD's
+    // offsets twice the Xbox's in nearly every Workshop map) too, so a HUD read as 480p is still taken as 960p when it
+    // draws one of 343's stock HUD sheets (four times the Xbox's size, flagged "half hud scale") at what would be twice
+    // the Xbox's size on a 480p canvas (as no HUD is made: one scaled down to make up for it stays 480p), or when it's
+    // chained to such a HUD (its child HUD, or the HUD it's the child of). Cursed Halo's weapon HUDs (its pistol's
+    // bullets) came out twice the size.
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> listed;
+    for (auto &tag : hud_tags) listed[tag] = list_values(cfg, xsrc, tag);
+    std::set<std::string> drawn960;
+    if (mcc) {
+        struct Sheet { double ratio = 0; bool halved = false; };
+        std::map<std::string, Sheet> sheet_of;   // "bitmap#seq" -> the map's picture's width over the Xbox's; "half hud scale"
+        for (auto &tag : hud_tags) {
+            const auto &kv = listed[tag];
+            std::map<std::string, std::string> vals(kv.begin(), kv.end());
+            bool found = false;
+            for (auto &[key, v] : kv) {
+                const std::string suffix = "scaling_flags.use_high_res_scale";
+                if (found || !ends_with(key, suffix)) continue;
+                const std::string base = key.substr(0, key.size() - suffix.size());
+                std::string bm = norm_rel(hud_element_bitmap(vals, base));
+                if (bm.empty()) continue;
+                if (!ends_with(bm, ".bitmap")) bm += ".bitmap";
+                // (the map's copy of a stock sheet is its *_pc one by now)
+                std::string stock = ends_with(bm, "_pc.bitmap") ? bm.substr(0, bm.size() - 10) + ".bitmap" : bm;
+                if (!in_overlay(stock) || in_overlay(bm)) continue;
+                auto sq = vals.find(base + "sequence_index");
+                const int seq = sq == vals.end() ? 0 : std::atoi(sq->second.c_str());
+                const std::string k = bm + "#" + std::to_string(seq);
+                if (!sheet_of.count(k)) {
+                    Sheet sh;
+                    double mw = 0, mh = 0, xw = 0, xh = 0;
+                    if (hud_picture_size(xsrc / from_u8(bm), seq, mw, mh) && hud_picture_size(job.overlay / from_u8(stock), seq, xw, xh) && xw > 0)
+                        sh.ratio = mw / xw;
+                    for (auto f : {"flags.half_hud_scale", "flags.force_hud_use_highres_scale"}) {
+                        std::string g;
+                        run_process({u8(tool(cfg, "invader-edit")), "-t", u8(xsrc), bm, "-G", f}, g);
+                        sh.halved = sh.halved || g.rfind("1", 0) == 0;
+                    }
+                    sheet_of[k] = sh;
+                }
+                const Sheet &sh = sheet_of[k];
+                // its size on a 480p canvas against the Xbox's (its scale; halved once for "use high res scale" or
+                // "half hud scale")
+                auto ws = vals.find(base + "width_scale");
+                double sc = ws == vals.end() ? 1 : std::atof(ws->second.c_str());
+                if (sc == 0) sc = 1;
+                if (v == "1" || sh.halved) sc *= 0.5;
+                if (sh.ratio >= 3 && sh.ratio * sc >= 1.5) found = true;
+            }
+            if (found) drawn960.insert(tag);
+        }
+        // (chained HUDs are laid out together)
+        for (bool more = !drawn960.empty(); more;) {
+            more = false;
+            for (auto &tag : hud_tags) {
+                std::string child;
+                for (auto &[key, v] : listed[tag])
+                    if (key == "child_hud") child = norm_rel(v);
+                if (child.empty()) continue;
+                if (!ends_with(child, ".weapon_hud_interface") && fs::path(from_u8(child)).extension().empty()) child += ".weapon_hud_interface";
+                const bool a = drawn960.count(tag) > 0, b = drawn960.count(child) > 0;
+                if (a == b || !listed.count(child)) continue;
+                drawn960.insert(a ? child : tag);
+                more = true;
+            }
+        }
+    }
     std::vector<std::string> made;
     for (size_t ti = 0, n0 = hud_tags.size(); ti < n0; ti++) {
         const std::string tag = hud_tags[ti];
         const std::string ext = fs::path(from_u8(tag)).extension().u8string();
         const bool unit = ext == ".unit_hud_interface", weapon = ext == ".weapon_hud_interface";
-        const bool c960 = hud_960(job, tag, guess);
+        const bool c960 = hud_960(job, tag, guess) || drawn960.count(tag);
         (c960 ? tags960 : tags480)++;
-        auto kv = list_values(cfg, xsrc, tag);
+        auto kv = listed.count(tag) ? listed[tag] : list_values(cfg, xsrc, tag);
         std::map<std::string, std::string> vals(kv.begin(), kv.end());
         std::vector<Elem> elems;
         for (auto &[key, v] : kv) {
@@ -14844,12 +14913,16 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
                 sets.push_back({e.base + "scaling_flags.use_high_res_scale", "0"});
                 high_res++;
             }
+            // (MCC draws crosshairs on its 960p canvas whatever the HUD's, as it does numbers: Cursed Halo's shotgun
+            // circle, an unflagged 256x256 at 1.55, is 198 of 480 rows high there; CMT's pistol dot half the Xbox's)
+            const bool on960 = c960 || (mcc && weapon && e.base.rfind("crosshairs[", 0) == 0);
             if (!e.bitmap.empty()) {
-                if (c960) factor = half[e.bitmap] ? 0.25 : 0.5;
+                if (on960) factor = half[e.bitmap] ? 0.25 : 0.5;
                 else if (e.flag || half[e.bitmap]) factor = 0.5;
-            } else if (e.flag && !c960) {
+            } else if (e.flag && !on960) {
                 factor = 0.5;
             }
+            if (on960 && !c960) crosshairs++;
             for (auto s : {"width_scale", "height_scale"}) {
                 double v = num(e.base + s, 1);
                 if (v == 0) v = 1;
@@ -14873,10 +14946,12 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
             int x = 0, y = 0;
             if (sscanf(v.c_str(), "%d,%d", &x, &y) != 2) continue;
             const bool number = key.rfind("number_elements[", 0) == 0 || key == "total_grenades_numbers_anchor_offset";
-            if (c960 || (number && mcc)) {
+            const bool crosshair = weapon && key.rfind("crosshairs[", 0) == 0;
+            if (c960 || ((number || crosshair) && mcc)) {
                 x = (int)std::lround(x / 2.0), y = (int)std::lround(y / 2.0);
                 sets.push_back({key, std::to_string(x) + "," + std::to_string(y)});
-                (c960 ? moved : numbers)++;
+                if (c960) moved++;
+                else if (number) numbers++;
             }
             offset[key.substr(0, key.size() - 13)] = {x, y};
         }
@@ -15017,11 +15092,17 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
     }
     for (auto &m : made) hud_tags.push_back(m);
     if (tags960)
-        job.note("[xbox] " + std::to_string(tags960) + " of this map's HUDs are laid out for MCC's double-size HUD: halved " +
-                 std::to_string(moved) + " HUD positions and resized " + std::to_string(scaled) + " HUD elements to the Xbox's");
+        job.note("[xbox] " + std::to_string(tags960) + " of this map's HUDs are laid out for MCC's double-size HUD" +
+                 (drawn960.empty() ? std::string()
+                                   : " (" + std::to_string(drawn960.size()) + " of them read as 480p, but drawing 343's stock HUD sheets at four "
+                                     "times the Xbox's size, or chained to one that does)") +
+                 ": halved " + std::to_string(moved) + " HUD positions and resized " + std::to_string(scaled) + " HUD elements to the Xbox's");
     else if (high_res || scaled)
         job.note("[xbox] converted " + std::to_string(std::max(high_res, scaled)) + " HUD elements from high-res scaling "
                  "(drawn at half size on Halo PC and MCC)");
+    if (crosshairs)
+        job.note("[xbox] sized " + std::to_string(crosshairs) + " crosshairs of HUDs laid out for MCC's 480p canvas as MCC draws them, "
+                 "on its double-size canvas whatever the HUD's (they were twice MCC's size)");
     if (numbers)
         job.note("[xbox] placed " + std::to_string(numbers) + " HUD numbers (ammo and grenade counts) where MCC draws them: "
                  "MCC lays numbers out on its double-size HUD canvas, so their offsets are halved (they sat beside or "
@@ -15519,6 +15600,27 @@ void merge_map_globals(Job &job, const fs::path &xsrc) {
                     bool hg_flag = mhv["scaling_flags.use_high_res_scale"] == "1";
                     int want = hud_960(job, norm_rel(mhg), mcc_hud_layout(job, !job.user_tags.empty() ? job.user_tags : job.source))
                                    ? 1 + (flagged ? 1 : 0) : (flagged || hg_flag ? 1 : 0);
+                    // A "half hud scale" sheet laid out as the Xbox's (343's, or one made from it: Cursed Halo's) says
+                    // itself how many times the Xbox's size it is: its pictures' widths against the Xbox's at the same
+                    // numbers, most of them alike (343's are four times; read as 480p it was halved once, and its
+                    // icons came out twice the size).
+                    if (flagged) {
+                        std::vector<double> r;
+                        for (int q = 0; q < std::min(mc, xc); q++) {
+                            double mw = 0, mh = 0, xw = 0, xh = 0;
+                            if (hud_picture_size(xsrc / from_u8(mi), q, mw, mh) && hud_picture_size(job.overlay / from_u8(xi), q, xw, xh) && xw > 0)
+                                r.push_back(mw / xw);
+                        }
+                        if (r.size() >= 4) {
+                            std::vector<double> sorted = r;
+                            std::sort(sorted.begin(), sorted.end());
+                            const double med = sorted[sorted.size() / 2];
+                            size_t alike = 0;
+                            for (double x : r) alike += std::fabs(x / med - 1) < 0.2;
+                            if (alike * 3 >= r.size() * 2 && med > 0.75)
+                                want = std::clamp((int)std::lround(std::log2(med)), 0, 3);
+                        }
+                    }
                     fs::path tmp = job.work / "map_icons.bitmap";
                     std::error_code ec;
                     copy_over(xsrc / from_u8(mi), tmp, ec);
