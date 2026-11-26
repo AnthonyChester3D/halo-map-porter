@@ -8282,6 +8282,7 @@ static void xbox_animations(Job &job, const std::vector<std::string> &deps) {
     const AnimNeeds need = anim_needs(job, deps);
     int trimmed_graphs = 0, trimmed = 0;
     size_t trimmed_bytes = 0;
+    std::vector<std::string> rebuilt, stilled, empty;   // (animations whose frames' rotations were zeros)
     for (auto &dep : deps) {
         if (!has_suffix(dep, ".model_animations")) continue;
         fs::path own = job.owner(dep);
@@ -8293,10 +8294,14 @@ static void xbox_animations(Job &job, const std::vector<std::string> &deps) {
         int gone = !job.cfg.xbox_perfect && need.ok && need.graphs.count(dep_lc) ? trim_graph(ed.root(), need, trimmed_bytes) : 0;
         if (gone) { trimmed_graphs++; trimmed += gone; }
         animcomp::GraphResult r = animcomp::compress_graph(ed.root(), level);
-        if (!r.compressed && !r.overlays_restored && !gone) continue;
+        const std::string graph = fs::path(from_u8(dep)).stem().u8string();
+        for (auto &n : r.empty) empty.push_back(graph + ": " + n);
+        if (!r.compressed && !r.overlays_restored && r.stilled.empty() && !gone) continue;
         fs::path dst = editable_owner(job, dep, true);
         if (dst.empty() || !ed.save(dst / from_u8(dep))) continue;
         restored += r.overlays_restored;
+        for (auto &n : r.rebuilt) rebuilt.push_back(graph + ": " + n);
+        for (auto &n : r.stilled) stilled.push_back(graph + ": " + n);
         if (!r.compressed) continue;
         graphs++;
         anims += r.compressed;
@@ -8312,6 +8317,22 @@ static void xbox_animations(Job &job, const std::vector<std::string> &deps) {
                  " characters' animation graphs that only vehicle seats or weapons this map doesn't have use (" + kb +
                  " as made; AI only hold the weapon their actor variant gives them, and what the scripts play by name stays)");
     }
+    auto list = [](const std::vector<std::string> &v) {
+        std::string t;
+        for (size_t i = 0; i < v.size() && i < 8; i++) t += (i ? ", " : "") + v[i];
+        if (v.size() > 8) t += " and " + std::to_string(v.size() - 8) + " more";
+        return t;
+    };
+    if (!rebuilt.empty())
+        job.note("[anim] " + std::to_string(rebuilt.size()) + " compressed overlays had frames of zeros in their tags (an "
+                 "extractor's placeholder: a rotation of 0,0,0,0 collapses the bone, a T-pose for a flinch's few ticks), so "
+                 "their frames were made from their compressed data: " + list(rebuilt));
+    if (!stilled.empty())
+        job.note("[anim] " + std::to_string(stilled.size()) + " overlays had rotations of all zeros and no compressed data to "
+                 "make them from; those rotations now turn nothing (0,0,0,1) instead of collapsing the bone: " + list(stilled));
+    if (!empty.empty())
+        job.note("WARNING: " + std::to_string(empty.size()) + " animations have rotations of all zeros in their frames (the "
+                 "bone collapses where they play; left as they are): " + list(empty));
     if (restored)
         job.note("[anim] gave " + std::to_string(restored) + " compressed overlay animations their frames back: the Xbox " +
                  "blends a compressed overlay's turns only at whole frames when it plays one by a value (a vehicle's " +

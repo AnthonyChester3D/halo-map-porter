@@ -63,7 +63,15 @@ struct GraphResult {
     int overlays_restored = 0;            // compressed overlays given back their frames (any level, 0 too)
     size_t before = 0, after = 0;         // their data in a map (frame info, default data, frames / the compressed data)
     double worst = 0;                     // the largest world_error of those compressed
+    // Frames with rotations of all zeros (no rotation: the bone collapses; an extractor's placeholder for a compressed
+    // animation's frames): overlays made again from their compressed data (`rebuilt`, among overlays_restored), those
+    // without any made to do nothing there (`stilled`); other animations left as they are, named (`empty`).
+    std::vector<std::string> rebuilt, stilled, empty;
 };
+// How many of the frames' rotations are all zeros (frame data as decode_tag_frames reads it).
+int zero_rotations(const std::string &frame_data, const Clip &c);
+// A clip as a tag's uncompressed animation (default data, frame data; HEK: big endian).
+void encode_tag_frames(const Clip &c, std::string &default_data, std::string &frame_data);
 GraphResult compress_graph(tagfile::TagNode &root, int level, bool again = false);
 
 }   // namespace animcomp

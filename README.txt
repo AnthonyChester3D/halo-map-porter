@@ -2535,6 +2535,14 @@ From 1.199: no texture is halved past 256 px for the 47 MB limit (128 px
 for the texture memory target), and a map the cuts can't bring under
 47 MB is built for the big-map limit with nothing cut, rather than cut
 as far as they go and built for it anyway (see "Size limit").
+From 1.200: a compressed overlay animation whose frames in the tag are
+zeros (an extractor's placeholder: MCC maps' compressed animations come
+out that way) gets its frames made from its compressed data, where it
+was given the zeros back: a rotation of 0,0,0,0 collapses the bone, so
+Precipice's CMT bipeds snapped to a T-pose for a flinch's few ticks
+(s-ping front gut). An overlay with zero rotations and nothing to make
+them from has them turn nothing instead, and any other animation with
+them is named in a warning.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

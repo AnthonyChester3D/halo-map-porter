@@ -157,6 +157,56 @@ bool decode_tag_frames(const std::string &default_data, const std::string &frame
     return true;
 }
 
+// The frames' rotations that are all zeros (0,0,0,0: no rotation at all, which collapses a bone; an extractor's
+// placeholder for frames it didn't write), counted (frame data as decode_tag_frames reads it).
+int zero_rotations(const std::string &frame_data, const Clip &c) {
+    size_t fs = 0;
+    for (int n = 0; n < c.nodes; n++) fs += (flag(c.rot, n) ? 8 : 0) + (flag(c.tr, n) ? 12 : 0) + (flag(c.sc, n) ? 4 : 0);
+    if (!fs || frame_data.size() < fs * c.frames) return 0;
+    int zeros = 0;
+    for (int f = 0; f < c.frames; f++) {
+        size_t o = fs * f;
+        for (int n = 0; n < c.nodes; n++) {
+            if (flag(c.rot, n)) {
+                bool z = true;
+                for (int k = 0; k < 8; k++) z = z && frame_data[o + k] == 0;
+                zeros += z;
+                o += 8;
+            }
+            o += (flag(c.tr, n) ? 12 : 0) + (flag(c.sc, n) ? 4 : 0);
+        }
+    }
+    return zeros;
+}
+
+void encode_tag_frames(const Clip &c, std::string &default_data, std::string &frame_data) {
+    auto put16 = [](std::string &b, double v) {
+        long x = std::lround(std::clamp(v, -1.0, 1.0) * 32767.0);
+        b.push_back((char)((x >> 8) & 0xFF));
+        b.push_back((char)(x & 0xFF));
+    };
+    auto putf = [](std::string &b, double v) {
+        float f = (float)v;
+        uint32_t u;
+        memcpy(&u, &f, 4);
+        for (int k = 3; k >= 0; k--) b.push_back((char)((u >> (8 * k)) & 0xFF));
+    };
+    default_data.clear();
+    frame_data.clear();
+    for (int f = 0; f < c.frames; f++)
+        for (int n = 0; n < c.nodes; n++) {
+            const Pose &p = c.at(f, n);
+            std::string &r = flag(c.rot, n) ? frame_data : default_data, &t = flag(c.tr, n) ? frame_data : default_data,
+                        &s = flag(c.sc, n) ? frame_data : default_data;
+            const bool once = f == 0;
+            if (flag(c.rot, n) || once)
+                for (int k = 0; k < 4; k++) put16(r, p.q[k]);
+            if (flag(c.tr, n) || once)
+                for (int k = 0; k < 3; k++) putf(t, p.t[k]);
+            if (flag(c.sc, n) || once) putf(s, p.s);
+        }
+}
+
 bool decode_compressed(const std::string &b, Clip &c) {
     if (b.size() < 44) return false;
     uint32_t off[11];
@@ -497,11 +547,52 @@ GraphResult compress_graph(tagfile::TagNode &root, int level, bool again) {
                     c.tr[k] = (uint32_t)get_num(e, "node transform flag data", k);
                     c.sc[k] = (uint32_t)get_num(e, "node scale flag data", k);
                 }
-                if (c.nodes <= 64 && decode_tag_frames(*def, fd->substr(0, off), c)) {
+                const std::string frames = fd->substr(0, off);
+                if (c.nodes <= 64 && !zero_rotations(frames, c) && decode_tag_frames(*def, frames, c)) {
                     fd->resize(off);
                     set_num(e, "flags", flags & ~1);
                     set_num(e, "offset to compressed data", 0);
                     r.overlays_restored++;
+                } else if (c.nodes <= 64 && decode_compressed(fd->substr(off), c)) {
+                    // (frames that are zeros, as an extractor leaves a compressed one's: made from its compressed data,
+                    // Precipice's CMT flinches snapped the biped to a T-pose)
+                    std::string nd, nf;
+                    encode_tag_frames(c, nd, nf);
+                    *def = nd;
+                    *fd = nf;
+                    set_num(e, "flags", flags & ~1);
+                    set_num(e, "offset to compressed data", 0);
+                    r.overlays_restored++;
+                    r.rebuilt.push_back(get_str(e, "name"));
+                }
+            }
+            // An uncompressed overlay's rotations that are zeros (no compressed data to make them from) do nothing
+            // instead: an overlay turns each bone by its frame's rotation, and (0,0,0,0) collapses it.
+            if (!((int)get_num(e, "flags") & 1) && fd && get_num(e, "node count") <= 64) {
+                Clip c;
+                c.frames = (int)get_num(e, "frame count");
+                c.nodes = (int)get_num(e, "node count");
+                for (int k = 0; k < 2; k++) {
+                    c.rot[k] = (uint32_t)get_num(e, "node rotation flag data", k);
+                    c.tr[k] = (uint32_t)get_num(e, "node transform flag data", k);
+                    c.sc[k] = (uint32_t)get_num(e, "node scale flag data", k);
+                }
+                if (zero_rotations(*fd, c)) {
+                    size_t fs = 0;
+                    for (int n = 0; n < c.nodes; n++) fs += (flag(c.rot, n) ? 8 : 0) + (flag(c.tr, n) ? 12 : 0) + (flag(c.sc, n) ? 4 : 0);
+                    for (int f = 0; f < c.frames; f++) {
+                        size_t o = fs * f;
+                        for (int n = 0; n < c.nodes; n++) {
+                            if (flag(c.rot, n)) {
+                                bool z = true;
+                                for (int k = 0; k < 8; k++) z = z && (*fd)[o + k] == 0;
+                                if (z) (*fd)[o + 6] = (char)0x7F, (*fd)[o + 7] = (char)0xFF;   // (0,0,0,32767)
+                                o += 8;
+                            }
+                            o += (flag(c.tr, n) ? 12 : 0) + (flag(c.sc, n) ? 4 : 0);
+                        }
+                    }
+                    r.stilled.push_back(get_str(e, "name"));
                 }
             }
             continue;
@@ -524,7 +615,12 @@ GraphResult compress_graph(tagfile::TagNode &root, int level, bool again) {
             // compressed again from its frames, when the tag still has them, else from what its compressed data plays
             if (off > fd->size()) continue;
             old = fd->substr(off);
-            if (!(off > 0 && def && decode_tag_frames(*def, fd->substr(0, off), c)) && !decode_compressed(old, c)) continue;
+            if (!(off > 0 && def && !zero_rotations(fd->substr(0, off), c) && decode_tag_frames(*def, fd->substr(0, off), c)) &&
+                !decode_compressed(old, c))
+                continue;
+        } else if (zero_rotations(*fd, c)) {
+            r.empty.push_back(get_str(e, "name"));
+            continue;
         } else if (!def || !decode_tag_frames(*def, *fd, c)) continue;
         r.animations++;
         size_t was = done ? info->size() + old.size() : info->size() + def->size() + (size_t)get_num(e, "frame size") * c.frames;
