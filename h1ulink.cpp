@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <map>
 #include <sstream>
 #include <thread>
 #include <chrono>
@@ -160,9 +161,14 @@ bool read_tags(const fs::path &map, std::vector<TagEntry> &tags, std::string &sc
 
 int deprotect_names(std::vector<TagEntry> &tags) {
     int n = 0;
+    // (or given one name between many of them, the author's ("Spartan 2507" on 2,000 of Asylum's): one a map built
+    // from tags never has, as a path is one tag's of each kind)
+    std::map<std::string, int> shared;
+    auto lower = [](std::string s) { for (auto &c : s) c = (char)tolower((unsigned char)c); return s; };
+    for (auto &t : tags) shared[lower(t.path)]++;
     for (size_t i = 0; i < tags.size(); i++) {
         const std::string &p = tags[i].path;
-        bool bad = p.empty();
+        bool bad = p.empty() || shared[lower(p)] >= 16;
         for (unsigned char c : p) bad = bad || c < 32 || std::strchr("<>:\"|?*", c) != nullptr;
         if (!bad) continue;
         tags[i].path = "protected\\" + std::to_string(i);
@@ -196,6 +202,8 @@ std::string link_text(const Link &l, std::string &why) {
     std::vector<TagEntry> ce, xb;
     std::string ce_scen, xb_scen;
     if (!read_tags(l.ce_map, ce, ce_scen)) { why = l.mcc ? "couldn't read the MCC map's tags" : "couldn't read the Custom Edition map's tags"; return ""; }
+    for (auto &[i, g] : l.ce_groups)
+        if (i < ce.size() && g.size() == 4) ce[i].group = g;
     if (!l.ce_names.empty()) {   // (as extracted: the Xbox map has them by these names)
         for (auto &[i, p] : l.ce_names)
             if (i < ce.size()) ce[i].path = p;

@@ -48,6 +48,7 @@ struct Link {
     // A protected map's tags as the app extracts them (their names given back, or "protected\<index>", or the name of
     // the tag a copy was made to stand for): by their places in its tag array, in place of deprotect_names.
     std::vector<std::pair<uint32_t, std::string>> ce_names;
+    std::vector<std::pair<uint32_t, std::string>> ce_groups;   // (and the kinds of those whose kind was scrambled)
     std::vector<std::pair<std::string, int>> placed;   // ("scenery", 214)...
     std::vector<std::string> checks;    // "gameplay-tags 812 identical"...
 };

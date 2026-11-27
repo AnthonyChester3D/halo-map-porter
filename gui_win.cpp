@@ -2168,6 +2168,8 @@ static fs::path place_conversion(const PackLayout &l, const fs::path &in, const 
     }
     if (installed && r.error.rfind("This map is protected", 0) == 0)
         log("Protected: the map stays where it is (it's in the game's or the Workshop's own folder, which moving it would break)");
+    else if (r.error.rfind("This map is protected", 0) == 0 && lower(in.parent_path().filename().wstring()) == L"map protected (fail)")
+        log("Protected: the map stays in \"Map Protected (Fail)\", where it is");
     else if (r.error.rfind("This map is protected", 0) == 0) {
         const fs::path jail = in.parent_path() / "Map Protected (Fail)" / in.filename();
         fs::create_directories(jail.parent_path(), ec);

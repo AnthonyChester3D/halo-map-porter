@@ -257,8 +257,10 @@ static std::vector<Stray> find_strays(const Walk &w) {
     }
     return strays;
 }
-static bool repair_bsps(std::string &d, const Walk &w, int &fixed, std::string &err) {
+static bool repair_bsps(std::string &d, const Walk &w, int &fixed, std::string &err, uint64_t tag_space) {
     const std::vector<Stray> strays = find_strays(w);
+    uint32_t tags_size = w.tags.size, largest = 0;   // (the tag data as copies are added to its end, and the largest BSP)
+    for (const Space &b : w.bsps) largest = std::max(largest, b.size);
     std::vector<uint32_t> top(w.bsps.size()), used(w.bsps.size());
     for (size_t i = 0; i < w.bsps.size(); i++) {
         const Space &b = w.bsps[i];
@@ -291,9 +293,21 @@ static bool repair_bsps(std::string &d, const Walk &w, int &fixed, std::string &
             top[s.bsp] = at;
         } else if (src.addr) put32(d, s.slot, src.addr);
         else {
-            snprintf(t, sizeof t, "a pointer in structure BSP %zu to another BSP's block (%u bytes), with no room in it for a copy: ", s.bsp, s.bytes);
-            err = t + s.path;
-            return false;
+            // (another BSP's block, and no room left in this one: a copy at the end of the tag data, which is loaded
+            // whenever a BSP is, when the tag memory has room for it beside the largest BSP)
+            const uint32_t pad = (16 - tags_size % 16) % 16;
+            if ((uint64_t)tags_size + pad + s.bytes + largest > tag_space) {
+                snprintf(t, sizeof t, "a pointer in structure BSP %zu to another BSP's block (%u bytes), with no room in it or the tag memory for a copy: ",
+                         s.bsp, s.bytes);
+                err = t + s.path;
+                return false;
+            }
+            const std::string block = d.substr(src.file, s.bytes);
+            d.insert(w.tags.file + tags_size, std::string(pad, '\0') + block);
+            put32(d, s.slot, kBase + tags_size + pad);
+            tags_size += pad + s.bytes;
+            put32(d, 0x14, tags_size);
+            put32(d, 8, (uint32_t)d.size());
         }
         fixed++;
     }
@@ -482,7 +496,7 @@ Result trim_scripts(const fs::path &map, uint64_t tag_space, uint32_t spare, boo
             return r;
         }
         std::string err;
-        if (!repair_bsps(d, w0, r.bsp_fixed, err)) { r.error = r.bsp_error = err; return r; }
+        if (!repair_bsps(d, w0, r.bsp_fixed, err, tag_space ? tag_space : kXboxTagSpace)) { r.error = r.bsp_error = err; return r; }
     }
     Walk w(d);
     if (!w.problem.empty()) {
@@ -1108,7 +1122,8 @@ std::string lower_text(std::string s) {
 }   // namespace
 
 StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed, const std::vector<fs::path> &stock_maps,
-                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key) {
+                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key,
+                       const std::vector<std::pair<uint32_t, uint32_t>> &groups) {
     StockNames found;
     if (renamed.empty() || stock_maps.empty()) return found;
     Resource bm, sn;
@@ -1170,6 +1185,8 @@ StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed
     // The map's.
     CeMap m;
     if (!m.open(map)) return found;
+    for (auto &[i, g] : groups)
+        if (i < m.tags.size()) m.tags[i].group = g;
     Prep p = prep(m, bmp, snp, shared);
     const auto h = rounds(p);
     std::set<std::string> kept;   // (paths it has as they were: never given to another tag)
@@ -1273,6 +1290,118 @@ StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed
         for (auto &g : kMlGroups)
             if (g.fourcc == t.group) visit(g.root, t.data, 0);
     }
+    return found;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> scrambled_groups(const fs::path &map) {
+    std::vector<std::pair<uint32_t, uint32_t>> found;
+    CeMap m;
+    if (!m.open(map)) return found;
+    std::unordered_map<uint32_t, int> root_of;
+    for (auto &g : kMlGroups) root_of[g.fourcc] = g.root;
+    // (the kinds as the map has them: the scenario's is "scnr" once open, whatever its entry says)
+    std::vector<uint32_t> raw(m.tags.size());
+    const uint32_t arr = get32(m.d, 0);
+    for (size_t i = 0; i < m.tags.size(); i++) raw[i] = get32(m.d, (size_t)(arr - m.base) + 32 * i);
+    std::vector<uint32_t> group(m.tags.size());
+    std::vector<int> todo;
+    size_t unknown = 0;
+    for (size_t i = 0; i < m.tags.size(); i++) {
+        group[i] = root_of.count(m.tags[i].group) ? m.tags[i].group : 0;
+        if (group[i]) todo.push_back((int)i);
+        else unknown++;
+    }
+    // Each reference names its tag's kind: a tag of no kind known gets it, and is walked in turn.
+    auto walk_in = [&](const std::string &d, uint32_t base, int sid, uint32_t a) {
+        std::vector<std::pair<int, uint32_t>> stack{{sid, a}};
+        size_t steps = 0;
+        while (!stack.empty() && steps++ < 4000000) {
+            auto [s2, a2] = stack.back();
+            stack.pop_back();
+            const MlStruct &st = kMlStructs[s2];
+            const uint32_t o0 = a2 - base;
+            if ((uint64_t)o0 + st.size > d.size()) continue;
+            for (unsigned k = 0; k < st.fields; k++) {
+                const MlField &f = kMlFields[st.first + k];
+                const size_t o = (size_t)o0 + f.offset;
+                if (f.kind == 0) {
+                    const int j = m.index(get32(d, o + 12));
+                    const uint32_t g = get32(d, o);
+                    if (j >= 0 && !group[(size_t)j] && root_of.count(g)) group[(size_t)j] = g, todo.push_back(j);
+                } else if (f.kind == 1) {
+                    const uint32_t n = get32(d, o), v = get32(d, o + 4), es = kMlStructs[f.sub].size;
+                    if (n && n <= (1u << 20) && (uint64_t)(uint32_t)(v - base) + (uint64_t)n * es <= d.size())
+                        for (uint32_t e = 0; e < n; e++) stack.push_back({f.sub, v + e * es});
+                }
+            }
+        }
+    };
+    const int scnr_root = root_of.count(0x73636E72u) ? root_of[0x73636E72u] : -1, sbsp_root = root_of.count(0x73627370u) ? root_of[0x73627370u] : -1;
+    int bsps_field = -1;
+    if (scnr_root >= 0)
+        for (unsigned k = 0; k < kMlStructs[scnr_root].fields; k++)
+            if (!strcmp(kMlFieldNames[kMlStructs[scnr_root].first + k], "structure bsps")) bsps_field = (int)(kMlStructs[scnr_root].first + k);
+    while (!todo.empty()) {
+        const int i = todo.back();
+        todo.pop_back();
+        const auto &t = m.tags[(size_t)i];
+        const int root = root_of[group[(size_t)i]];
+        if (t.external || !m.at(t.data, kMlStructs[root].size)) continue;
+        walk_in(m.d, m.base, root, t.data);
+        // (a scenario's BSPs: each read where the scenario puts it in the file, walked from its own address)
+        if (group[(size_t)i] == 0x73636E72u && bsps_field >= 0 && sbsp_root >= 0) {
+            const MlField &f = kMlFields[bsps_field];
+            const char *p = m.at(t.data, kMlStructs[root].size);
+            const uint32_t n = get32(std::string(p + f.offset, 8), 0), v = get32(std::string(p + f.offset, 8), 4);
+            const unsigned es = kMlStructs[f.sub].size;
+            for (uint32_t e = 0; e < n && e < 64; e++) {
+                const char *q = m.at(v + e * es, es);
+                if (!q) break;
+                const std::string b(q, es);
+                const uint32_t start = get32(b, 0), size = get32(b, 4), address = get32(b, 8);
+                if (!size || (uint64_t)start + size > m.size) continue;
+                std::string sec(size, '\0');
+                m.file.clear();
+                m.file.seekg(start);
+                if (!m.file.read(&sec[0], size)) continue;
+                walk_in(sec, address, sbsp_root, get32(sec, 0));
+            }
+        }
+    }
+    for (size_t i = 0; i < m.tags.size(); i++)
+        if (group[i] && group[i] != raw[i]) found.push_back({(uint32_t)i, group[i]});
+    return found;
+}
+
+std::vector<std::pair<std::string, uint32_t>> script_tag_names(const fs::path &map) {
+    std::vector<std::pair<std::string, uint32_t>> found;
+    CeMap m;
+    if (!m.open(map)) return found;
+    const int si = m.index(get32(m.d, 4));
+    if (si < 0) return found;
+    const char *sc = m.at(m.tags[(size_t)si].data, kMlScenarioSyntax + 40);
+    if (!sc) return found;
+    const std::string h(sc + kMlScenarioSyntax, 40);
+    const uint32_t size = get32(h, 0), table = get32(h, 12), ssize = get32(h, 20), sptr = get32(h, 32);
+    const char *t = m.at(table, size), *str = m.at(sptr, ssize);
+    if (!t || !str || size < kTableHeader) return found;
+    const std::string tb(t, size), strs(str, ssize);
+    const uint32_t count = std::min<uint32_t>(get16(tb, 32), (size - kTableHeader) / kNodeSize);
+    std::map<std::string, std::set<uint32_t>> by;
+    for (uint32_t k = 0; k < count; k++) {
+        const size_t e = kTableHeader + (size_t)k * kNodeSize;
+        const uint16_t type = get16(tb, e + 4);
+        const uint32_t so = get32(tb, e + 12), id = get32(tb, e + 16);
+        // (sound, effect, damage, looping sound, animation graph, actor variant, damage effect, object definition)
+        if (type < 24 || type > 31 || so >= strs.size()) continue;
+        const int j = m.index(id);
+        if (j < 0) continue;
+        std::string name(strs.c_str() + so);
+        if (!name.empty()) by[name].insert((uint32_t)j);
+    }
+    // (a name the scripts give more than one tag, a protector's one name for many: which is which isn't known)
+    for (auto &[name, js] : by)
+        if (js.size() == 1) found.push_back({name, *js.begin()});
     return found;
 }
 

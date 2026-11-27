@@ -511,6 +511,8 @@ struct Job {
     std::string resources_from;           // convert: where the map's bitmaps.map/sounds.map were read from (for messages)
     std::vector<fs::path> resource_files; // convert: the bitmaps.map/sounds.map/loc.map files read
     std::vector<std::pair<uint32_t, std::string>> ce_names;   // a protected map's tags as they're extracted (its link's)
+    std::vector<std::pair<uint32_t, std::string>> ce_groups;  // ...and the kinds of those whose kind was scrambled
+    std::map<std::string, std::string> script_names;          // ...and what its scripts name them by -> as extracted
     std::shared_ptr<void> extracted;      // convert: keeps the kept extraction it reads (find_extracted) while it runs
     ContentAnalysis *measure = nullptr;   // convert: measure here too when the map doesn't fit (see convert_map)
     // Models the app made lower-detail versions for, as they were before (to take them out again when the map
@@ -1587,10 +1589,14 @@ struct Job {
                 auto ext = [](const std::string &t) { return fs::path(t).extension().u8string(); };
                 std::vector<std::string> placed((size_t)need);
                 std::set<std::string> used;
-                for (int i = 0; i < need && i < 14; i++)   // (its own copy of the Xbox's tag for that place)
+                // (Perfect Conversion: its own places as Custom Edition reads them, which reads them by place too; only
+                // the places it doesn't have filled out after them)
+                if (cfg.xbox_perfect)
+                    for (int i = 0; i < have && i < need; i++) placed[(size_t)i] = list[(size_t)i], used.insert(list[(size_t)i]);
+                for (int i = 0; i < need && i < 14 && !cfg.xbox_perfect; i++)   // (its own copy of the Xbox's tag for that place)
                     for (auto &w : list)
                         if (w == kXboxList[i]) { placed[(size_t)i] = w, used.insert(w); break; }
-                if (need >= 12) {
+                if (need >= 12 && !cfg.xbox_perfect) {
                     if (placed[10].empty() && !ball.empty()) placed[10] = ball, used.insert(ball);
                     if (placed[11].empty() && !flag.empty()) placed[11] = flag, used.insert(flag);
                 }
@@ -1619,6 +1625,11 @@ struct Job {
                 for (int i = 0; i < need; i++) cmd.insert(cmd.end(), {"-S", "weapon_list[" + std::to_string(i) + "].weapon", placed[(size_t)i]});
                 std::string out;
                 if (run_process(cmd, out) == 0) {
+                        if (cfg.xbox_perfect)
+                        note("[fix]  " + tag + ": its weapon list had " + std::to_string(have) + " of the " + m[1].str() +
+                             " the Xbox needs, which it reads by place; its own kept in their places, as Custom Edition reads "
+                             "them, and " + std::to_string(filled) + " place" + (filled == 1 ? "" : "s") + " filled out after them");
+                    else
                     note("[fix]  " + tag + ": its weapon list had " + std::to_string(have) + " of the " + m[1].str() +
                          " the Xbox needs, which it reads by place; laid out in the Xbox's order (the ball and flag, the grenades' "
                          "equipment and its weapons where the Xbox reads them; " + std::to_string(filled) +
@@ -1939,11 +1950,17 @@ struct Job {
             // (to the first entry; with none to point at, to none: the 65535 / -1 an index holds for none, or "null").
             // An AI command's index goes to none: MCC finds nothing past the end and the AI carries on, where the first
             // entry would be somewhere else (a "go to" command back to the list's first one loops it forever).
-            const bool to_none = std::stoi(m[4]) == 0 || m[1] == "ScenarioCommand";
+            // A node's sibling, child or parent goes to none too: the first entry is the root, and a node pointing back at it
+            // makes the hierarchy a loop.
+            const std::string fld = m[2].str();
+            const bool to_none = std::stoi(m[4]) == 0 || m[1] == "ScenarioCommand" ||
+                                 (fld.find("sibling") != std::string::npos || fld.find("child") != std::string::npos ||
+                                  fld.find("parent") != std::string::npos);
             if (!to_none ? edit(tag, key, "0")
                                     : edit(tag, key, "65535") || edit(tag, key, "-1") || edit(tag, key, "null")) {
                 note("[fix]  " + tag + ": " + key + " pointed at missing entry #" + m[3].str() +
-                     (!to_none ? "; reset to 0" : std::stoi(m[4]) > 0 ? "; now none (MCC finds nothing there)" : "; now none (there are none)"));
+                     (!to_none ? "; reset to 0" : m[1] != "ScenarioCommand" && std::stoi(m[4]) > 0 ? "; now none (no such entry)"
+                      : std::stoi(m[4]) > 0 ? "; now none (MCC finds nothing there)" : "; now none (there are none)"));
                 return true;
             }
         }
@@ -2381,6 +2398,8 @@ static bool fix_script_number_global(Job &job, const std::string &err, std::stri
 static bool fix_script_unplaced_name(Job &job, const std::string &err, std::string &what);
 static bool compact_map_scripts(Job &job, int have, int limit, std::string &what);
 static bool fix_script_missing_tag(Job &job, const std::string &err, std::string &what);
+static bool fix_script_renamed_tag(Job &job, const std::string &err, std::string &what);
+static void rename_script_tags(Job &job, const fs::path &data);
 static bool fix_script_unterminated(Job &job, const std::string &err, std::string &what);
 static bool fix_script_stray_statement(Job &job, const std::string &err, std::string &what);
 static std::string script_error_line(Job &job, const std::string &err);
@@ -4382,7 +4401,8 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             std::string what;
             if (!job.extra.empty() && none_fixes < 120 &&
                 (fix_script_none(job, f.script_error, what) || fix_script_shadow(job, f.script_error, what) ||
-                 fix_script_missing_tag(job, f.script_error, what) || fix_script_unterminated(job, f.script_error, what) ||
+                 fix_script_renamed_tag(job, f.script_error, what) || fix_script_missing_tag(job, f.script_error, what) ||
+                 fix_script_unterminated(job, f.script_error, what) ||
                  fix_script_stray_statement(job, f.script_error, what) || fix_script_ai_as_unit(job, f.script_error, what) ||
                  fix_script_number_global(job, f.script_error, what))) {
                 none_fixes++;
@@ -4439,7 +4459,8 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             // A name in the map's scripts that the built map doesn't have (a nav point arrow its HUD lacks...).
             std::string what;
             if (!job.extra.empty() && none_fixes < 120 &&
-                (fix_script_navpoint(job, f.hsc_error, what) || fix_script_missing_tag(job, f.hsc_error, what) ||
+                (fix_script_navpoint(job, f.hsc_error, what) || fix_script_renamed_tag(job, f.hsc_error, what) ||
+                 fix_script_missing_tag(job, f.hsc_error, what) ||
                  fix_script_ai_as_unit(job, f.hsc_error, what) || fix_script_number_global(job, f.hsc_error, what) ||
                  fix_script_unplaced_name(job, f.hsc_error, what))) {
                 none_fixes++;
@@ -11888,6 +11909,99 @@ static bool fix_script_stray_statement(Job &job, const std::string &err, std::st
     return true;
 }
 
+// A protected map's scripts, as recovered: the tags they name by the names those had before the map was protected
+// (the scripts' text keeps them; the game finds each by the tag ID compiled beside it, maptrim::script_tag_names) now
+// named as they're extracted, so each is the tag the game uses there, not one by that name the Xbox has (Floods 2's
+// "effects\explosions\large explosion", its own) or none (Precipice's "levels\none\explosion_invis").
+static void rename_script_tags(Job &job, const fs::path &data) {
+    if (job.script_names.empty()) return;
+    auto norm = [](std::string t) {
+        t = hsc::lower(t);
+        std::replace(t.begin(), t.end(), '/', '\\');
+        return t;
+    };
+    std::error_code ec;
+    std::map<std::string, int> places;
+    for (auto &e : fs::recursive_directory_iterator(data, ec)) {
+        if (e.path().extension() != ".hsc") continue;
+        std::ifstream in(e.path(), std::ios::binary);
+        std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::vector<hsc::Node> top;
+        size_t i = 0;
+        if (!hsc::parse(s, i, top, false)) continue;
+        std::vector<std::tuple<size_t, size_t, std::string>> spots;
+        std::function<void(const std::vector<hsc::Node> &)> walk = [&](const std::vector<hsc::Node> &ns) {
+            for (auto &n : ns) {
+                if (n.list) { walk(n.kids); continue; }
+                std::string t = n.atom;
+                if (n.str && t.size() >= 2) t = t.substr(1, t.size() - 2);
+                auto it = job.script_names.find(norm(t));
+                if (it != job.script_names.end()) spots.push_back({n.b, n.e - n.b, it->second}), places[it->first]++;
+            }
+        };
+        walk(top);
+        if (spots.empty()) continue;
+        std::sort(spots.rbegin(), spots.rend());
+        for (auto &[b, n, to] : spots) s.replace(b, n, "\"" + to + "\"");
+        std::ofstream(e.path(), std::ios::binary) << s;
+    }
+    if (places.empty()) return;
+    int total = 0;
+    std::string some;
+    for (auto &[name, n] : places) {
+        total += n;
+        if (some.size() < 200) some += (some.empty() ? "" : ", ") + name + " is " + job.script_names[name];
+    }
+    job.note("[scripts] the map's scripts named " + std::to_string(places.size()) + " of its tags by the names they had before it "
+             "was protected (the game finds each by its ID): those " + std::to_string(total) + " places now name them as they're "
+             "extracted, the tags the game uses there (" + some + (some.size() >= 200 ? ", ..." : "") + ")");
+}
+
+// A tag a protected map's scripts name by the name it had before the map was protected (the scripts' text keeps those;
+// the game finds each by the tag ID compiled beside it, maptrim::script_tag_names): every place they name it now
+// names it as it was extracted ("protected\1898", or its name given back), so it's the tag the game plays there.
+static bool fix_script_renamed_tag(Job &job, const std::string &err, std::string &what) {
+    static const std::regex tok(R"re(can't find (\w+) tag "([^"]+)")re");
+    std::smatch m;
+    if (job.script_names.empty() || !std::regex_search(err, m, tok)) return false;
+    auto norm = [](std::string t) {
+        t = hsc::lower(t);
+        std::replace(t.begin(), t.end(), '/', '\\');
+        return t;
+    };
+    const std::string name = norm(m[2].str());
+    auto it = job.script_names.find(name);
+    if (it == job.script_names.end()) return false;
+    fs::path file;
+    int line = 0, col = 0;
+    if (!script_error_place(job, err, file, line, col)) return false;
+    std::ifstream in(file, std::ios::binary);
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::vector<hsc::Node> top;
+    size_t i = 0;
+    if (!hsc::parse(s, i, top, false)) return false;
+    std::vector<std::pair<size_t, size_t>> spots;
+    std::function<void(const std::vector<hsc::Node> &)> walk = [&](const std::vector<hsc::Node> &ns) {
+        for (auto &n : ns) {
+            if (n.list) { walk(n.kids); continue; }
+            std::string t = n.atom;
+            if (n.str && t.size() >= 2) t = t.substr(1, t.size() - 2);
+            if (norm(t) == name) spots.push_back({n.b, n.e - n.b});
+        }
+    };
+    walk(top);
+    if (spots.empty()) return false;
+    std::sort(spots.rbegin(), spots.rend());
+    for (auto &sp : spots) s.replace(sp.first, sp.second, "\"" + it->second + "\"");
+    std::ofstream(file, std::ios::binary) << s;
+    what = "the map's scripts name the " + m[1].str() + " " + m[2].str() + " by the name it had before the map was protected (the "
+           "game finds it by its ID): " + std::to_string(spots.size()) + " place" + (spots.size() == 1 ? "" : "s") + " now name it " +
+           it->second + ", the tag the game plays there";
+    return true;
+}
+
 // A tag the map's scripts name that the map itself doesn't have (removed after its scripts were compiled: the game
 // finds nothing there and does nothing with it): every place the scripts name it now says "none", as the game reads it.
 static bool fix_script_missing_tag(Job &job, const std::string &err, std::string &what) {
@@ -16141,6 +16255,7 @@ static void xbox_scripts(Job &job, const fs::path &xsrc) {
     } else {
         fs::create_directories(xdata, ec); // invader-recover requires the data folder to exist
         run_process({u8(tool(cfg, "invader-recover")), "-t", u8(xsrc), "-d", u8(xdata), job.scenario + ".scenario"}, out);
+        rename_script_tags(job, xdata);
     }
     // The data folder's global_scripts.hsc: Invader compiles it into every level with the level's own scripts (MCC's
     // tagset keeps globals and scripts the campaign levels share there: global_delay_music, player0,
@@ -20437,6 +20552,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
     l.tool = "Halo Map Porter 1.0 perfect-conversion";
     l.ce_map = job.input_map;
     l.ce_names = job.ce_names;
+    l.ce_groups = job.ce_groups;
     l.xbox_map = output;
     l.pc_file = pc_file;
     l.ce_name = "custom_maps\\" + pc_file.stem().u8string();
@@ -20650,12 +20766,21 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     // (and of those, the ones that are Custom Edition's own stock tags, told by what's in them, given back their names;
     // and the ones that are copies of another of the map's, which what named them names instead)
     maptrim::StockNames stock_found;
+    // (and the tags whose kind was scrambled too, told by what names them: maptrim::scrambled_groups)
+    std::vector<std::pair<uint32_t, uint32_t>> groups;
     if (in_game == Game::CE || in_game == Game::MCC) {
         std::vector<h1ulink::TagEntry> tg;
         std::string sc;
         if (h1ulink::read_tags(input, tg, sc)) {
             auto orig = tg;
             deprotected = h1ulink::deprotect_names(tg);
+            if (deprotected && in_game == Game::CE) {
+                groups = maptrim::scrambled_groups(input);
+                for (auto &[i, g] : groups)
+                    if (i < tg.size())
+                        for (int k = 0; k < 4; k++) tg[i].group[(size_t)k] = (char)(g >> (24 - 8 * k));
+                for (auto &[i, g] : groups) job.ce_groups.push_back({i, i < tg.size() ? tg[i].group : std::string()});
+            }
             if (deprotected && in_game == Game::CE) {
                 fs::path bitmaps, sounds;
                 for (auto &f : job.resource_files) {
@@ -20678,7 +20803,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                 for (size_t i = 0; i < tg.size(); i++)
                     if (tg[i].path != orig[i].path) renamed.push_back((uint32_t)i);
                 if (!stock.empty()) {
-                    stock_found = maptrim::stock_names(input, renamed, stock, bitmaps, sounds, cfg.cache_dir / "stock_ce_contents.txt", id);
+                    stock_found = maptrim::stock_names(input, renamed, stock, bitmaps, sounds, cfg.cache_dir / "stock_ce_contents.txt", id, groups);
                     for (auto &[i, path] : stock_found.names)
                         if (i < tg.size()) tg[i].path = path;
                 }
@@ -20689,6 +20814,19 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
             if ((n > 0 && n <= 64) || deprotected > 0)
                 for (size_t i = 0; i < tg.size(); i++)
                     if (tg[i].path != orig[i].path) name_repairs.push_back({(uint32_t)i, tg[i].path});
+            // (the names its compiled scripts know its tags by, the ones they had before it was protected: each to the
+            // tag the game finds there, as it's extracted)
+            if (deprotected && in_game == Game::CE) {
+                std::map<uint32_t, uint32_t> rep;
+                for (auto &[i, r2] : stock_found.same) rep[i] = r2;
+                for (auto &[name, i] : maptrim::script_tag_names(input)) {
+                    const uint32_t k = rep.count(i) ? rep[i] : i;
+                    if (k >= tg.size()) continue;
+                    std::string a = lower_name(name), b = tg[k].path;
+                    std::replace(a.begin(), a.end(), '/', '\\');
+                    if (lower_name(b) != a) job.script_names[a] = b;
+                }
+            }
             // (the link file names each tag as it's extracted: a copy by the name of the tag that stands for it)
             if (deprotected) {
                 job.ce_names = name_repairs;
@@ -20699,6 +20837,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     }
     if (!name_repairs.empty()) key += "names made unique 1\n";
     if (deprotected) key += "scenario group 1\n";
+    if (!groups.empty()) key += "kinds told " + std::to_string(groups.size()) + "\n";
     if (!stock_found.names.empty() || !stock_found.writes.empty())
         key += "stock names 1 " + std::to_string(stock_found.names.size()) + " " + std::to_string(stock_found.writes.size()) + "\n";
     // Textures kept in the bitmaps.map read, at offsets that point at other textures (a map built against another
@@ -20744,7 +20883,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
         if (!res_dir.empty()) cmd.insert(cmd.end(), {"-m", u8(res_dir)});
         // (bitmaps flagged against their format: extracted from a copy with the flag as the format says)
         fs::path from = input;
-        if (!flag_repairs.empty() || !name_repairs.empty() || !offset_repairs.empty() || !stock_found.writes.empty()) {
+        if (!flag_repairs.empty() || !name_repairs.empty() || !offset_repairs.empty() || !stock_found.writes.empty() || !groups.empty()) {
             const fs::path copy = job.work / "repaired" / input.filename();
             fs::create_directories(copy.parent_path(), ec);
             fs::copy_file(input, copy, fs::copy_options::overwrite_existing, ec);
@@ -20792,19 +20931,28 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     size = fs::file_size(copy, ec);
                 }
                 if (!ec && (uint64_t)tdo + tds == size && rd32(8) == size) {
-                    // (a protected map's scenario with its group scrambled too, H2 CE's "prot": Invader won't extract
-                    // a tag of no group it knows, and the game finds the scenario by its ID alone)
+                    // (a protected map's tags with their kind scrambled too, its scenario's often (H2 CE's "prot",
+                    // Yoyorast Island V2's "ztpt" on 1,300 of its tags): Invader won't extract a tag of no kind it
+                    // knows; each made the kind what names it says, the scenario a scenario (the game finds it by its ID)
                     const uint32_t scen = rd32(tdo + 4);
-                    const uint64_t se = tdo + (arr_ptr - base) + (uint64_t)(scen & 0xFFFF) * 32;
-                    const uint32_t was = rd32(se);
-                    if (deprotected && rd32(se + 12) == scen && was != 0x73636E72u) {
-                        wr32(se, 0x73636E72u);
-                        wr32(se + 4, 0xFFFFFFFFu);
-                        wr32(se + 8, 0xFFFFFFFFu);
-                        std::string g(4, ' ');
-                        for (int k = 0; k < 4; k++) g[(size_t)k] = (char)(was >> (24 - 8 * k));
-                        job.note("[fix]  the map's scenario had its kind scrambled too (\"" + g + "\"): made a scenario again");
+                    std::string was;
+                    size_t told = 0;
+                    bool scenario = false;
+                    for (auto &[i, g] : groups) {
+                        const uint64_t e = tdo + (arr_ptr - base) + (uint64_t)i * 32;
+                        const uint32_t w0 = rd32(e);
+                        if (was.empty())
+                            for (int k = 0; k < 4; k++) was += (char)(w0 >> (24 - 8 * k));
+                        wr32(e, g);
+                        if (rd32(e + 12) == scen) scenario = true, wr32(e + 4, 0xFFFFFFFFu), wr32(e + 8, 0xFFFFFFFFu);
+                        told++;
                     }
+                    if (told == 1 && scenario)
+                        job.note("[fix]  the map's scenario had its kind scrambled too (\"" + was + "\"): made a scenario again");
+                    else if (told)
+                        job.note("[fix]  " + std::to_string(told) + " of the map's tags had their kind scrambled too (\"" + was + "\"" +
+                                 (scenario ? ", its scenario's among them" : "") + "): each made the kind of tag the references "
+                                 "to it name (each reference keeps the kind of tag it names), as the game reads them");
                     std::string block;
                     for (auto &[i, p] : name_repairs) {
                         wr32(tdo + (arr_ptr - base) + (uint64_t)i * 32 + 16, base + tds + (uint32_t)block.size());
@@ -20820,8 +20968,9 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     for (size_t k = 0; k < name_repairs.size() && k < 4; k++) list += (k ? ", " : "") + name_repairs[k].second;
                     if (deprotected) {
                         job.note("[fix]  the map is protected: " + std::to_string(deprotected) + " of its own tags had their names "
-                                 "scrambled (\"<protected>\"), its data all there: named \"protected\\<number>\" by their place in "
-                                 "the map, as its link file names them, so it can be taken apart and built again");
+                                 "scrambled (\"<protected>\", or one name given to many), its data all there: named "
+                                 "\"protected\\<number>\" by their place in the map, as its link file names them, so it can be "
+                                 "taken apart and built again");
                         if (!stock_found.names.empty()) {
                             std::string some;
                             for (size_t k = 0; k < stock_found.names.size() && k < 3; k++) some += (k ? ", " : "") + stock_found.names[k].second;

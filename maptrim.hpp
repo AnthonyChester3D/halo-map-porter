@@ -73,5 +73,20 @@ struct StockNames {
     std::vector<std::pair<uint64_t, uint32_t>> writes;      // (file offset, tag ID)
 };
 StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed, const std::vector<fs::path> &stock_maps,
-                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key);
+                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key,
+                       const std::vector<std::pair<uint32_t, uint32_t>> &groups = {});
+
+// A protected Custom Edition map's tags whose kind (group) was scrambled too (Yoyorast Island V2's and Revelations':
+// "ztpt" on 1,300 and more, the scenario's among them), told by what names them: every reference holds the kind of
+// the tag it names, so from the scenario (the one the header names) and the tags whose kinds are still known, each
+// tag a reference names gets that kind and is walked in turn, the scenario's BSPs too (read where it puts them in
+// the file). (index, kind) of each whose kind differs from its entry's; one nothing names keeps it (nothing uses it).
+// `groups` for stock_names: those, so it reads the tags as what they are.
+std::vector<std::pair<uint32_t, uint32_t>> scrambled_groups(const fs::path &map);
+
+// The tags a Custom Edition map's compiled scripts name, as their text names them (the script string data) and as
+// the game finds them (each node's tag ID): a protected map's scripts keep the names its tags had before it was
+// protected (Precipice's "levels\none\explosion_invis"), which the game never reads. (name, its tag's index); a
+// name they give more than one tag is left out.
+std::vector<std::pair<std::string, uint32_t>> script_tag_names(const fs::path &map);
 }   // namespace maptrim

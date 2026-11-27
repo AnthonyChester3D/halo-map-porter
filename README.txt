@@ -2591,6 +2591,30 @@ in 60 recent conversions, about a third were these; the rest are the
 maps' own: numbers past their own lists (Custom Edition's own fuel rod cannon's
 ammo line, one past its 47 names; H2 Lockout's seat #45), which show the same in
 Custom Edition.
+From 1.209, from a batch of the archive's protected maps:
+  - Protected another way: tags whose kind was scrambled too (Yoyorast
+    Island V2's and Revelations' "ztpt", on 1,300 and 1,466 of them)
+    have it told by what names them (every reference keeps the kind of
+    tag it names, the BSPs' too); and tags given one name between them,
+    the author's ("Spartan 2507" on 2,000 of Asylum's; Insomnia,
+    Represa, Hard 'em High) are named "protected\<number>" like the rest.
+  - A protected map's scripts keep its tags' names from before it was
+    protected, which the game never reads (it finds each by the tag ID
+    compiled beside it): they're named as extracted now. Before, a name
+    the map no longer had became none (Precipice's boss effects, Sledding
+    and CMT's silenced SMG never built), and one the Xbox has was its
+    stock tag in place of the map's (Floods 2's large explosion).
+  - A BSP Invader's optimize option left pointing at another BSP's block,
+    with no room in it for a copy (rpg_beta6_2), gets the copy at the end
+    of the tag data (loaded with every BSP) when the tag memory has room.
+  - A node's sibling, child or parent naming a node the tag doesn't have
+    is none, not the first node (the root: a loop); the Perfect
+    Conversion check takes that, and a grenade count past the Xbox's 127
+    (Kingdomsun's 10000), as the same. In Perfect Conversion a weapon
+    list too short for the Xbox keeps its own places (Custom Edition
+    reads it by place too), filled out after them.
+  - A protected map already in "Map Protected (Fail)" stays there (it
+    went into one inside it).
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

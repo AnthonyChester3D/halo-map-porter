@@ -681,6 +681,21 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
                 note = true;
             }
         }
+        // A node's sibling, child or parent naming a node the tag doesn't have (Invader won't build it): none.
+        if ((gk == "nodes[].next_sibling_node" || gk == "nodes[].first_child_node" || gk == "nodes[].parent_node" ||
+             gk == "nodes[].next_sibling_node_index" || gk == "nodes[].first_child_node_index" || gk == "nodes[].parent_node_index") &&
+            (vb == "65535" || vb == "-1")) {
+            auto n = A.find("nodes.size");
+            if (n != A.end() && std::atol(va.c_str()) >= std::atol(n->second.c_str())) {
+                d.ce += " (no such node)";
+                note = true;
+            }
+        }
+        // A grenade count past the 127 the Xbox holds (a map's 10000, for as many as a player picks up): its highest.
+        if (g == "globals" && gk == "grenades[].maximum_count" && vb == "127" && std::atol(va.c_str()) > 127) {
+            d.ce += " (past the Xbox's highest)";
+            note = true;
+        }
         // A value that's none of the field's choices (an enum out of range, as some of Gearbox's stock tags have):
         // Invader can't build it as it is (the first choice instead). Reported, not counted.
         if (va == "?") {
