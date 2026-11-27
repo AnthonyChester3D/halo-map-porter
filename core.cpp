@@ -2369,6 +2369,8 @@ void fix_kept_weapons(Job &job, const fs::path &xsrc);
 void correct_xbox_tagset(Job &job);
 void trim_unobtainable(Job &job, const fs::path &xsrc);
 void fix_seat_labels(Job &job, const fs::path &xsrc);
+static void trim_pickup_extras(Job &job, const fs::path &xsrc);
+static void restore_hud_names(Job &job);
 static void apply_replacements(Job &job, const fs::path &xsrc);
 static void tidy_weapon_list(Job &job);
 static bool fix_script_none(Job &job, const std::string &err, std::string &what);
@@ -3516,9 +3518,12 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
         if (job.target == Game::Xbox && cfg.xbox_perfect) {
             perfect_keep_gameplay(job);
             perfect_ghosts(job);
+            // (the pickup names and icons kept: once the weapons, items and vehicles are the map's own)
+            trim_pickup_extras(job, job.source);
             job.watch("Perfect Conversion");
         }
         if (job.target == Game::Xbox) xbox_content_passes(job);
+        if (job.target == Game::Xbox) restore_hud_names(job);
         else if (job.from == Game::Xbox) reorder_multipurpose_maps(job, tag_dependencies(job, job.scenario + ".scenario", true));
         if (!cfg.xbox_lods_only) water_volumes(job);
         job.watch("water volumes");
@@ -16811,8 +16816,8 @@ bool prepare_for_xbox(Job &job, std::string &err) {
         drop_unplaced_palette(job, xsrc);   // (what the picks replaced)
         tidy_weapon_list(job);
         fix_seat_labels(job, xsrc);
+        trim_pickup_extras(job, xsrc);   // (Perfect Conversion: once its gameplay is the map's, after perfect_ghosts)
     }
-    trim_pickup_extras(job, xsrc);
 
     // Models and extended shaders
     int gbx = 0;
@@ -17972,6 +17977,83 @@ void fix_seat_labels(Job &job, const fs::path &xsrc) {
     for (auto &c : changed) list += (list.empty() ? "" : "; ") + c;
     job.note("[seats] the Xbox player has no animations for " + std::to_string(count) + " seat" + (count == 1 ? "" : "s") +
              " in the map's own vehicles, so players couldn't get in; they now use the closest Xbox seat: " + list);
+}
+
+// The names the map's weapons, items and vehicles show (what a pickup says, a vehicle's and its seats' "get in"
+// prompts), when the lists the build uses end before a number they use, or have it left empty, and the map's own
+// lists have it: the build's get the map's entries, up to the last used. Whatever lost them (pickup names kept to
+// what the Xbox's own weapons used before Perfect Conversion put the map's back; a map whose HUD globals kept the
+// Xbox's), the map showed those names. A number past the map's own lists too stays as it is: the map shows no text
+// or placeholder text there itself (Custom Edition's own fuel rod cannon's ammo line, H2 Lockout's seat #45).
+static void restore_hud_names(Job &job) {
+    const Config &cfg = job.cfg;
+    if (job.original.empty()) return;
+    const std::string g = "globals/globals.globals";
+    auto dir_of = [&](const std::string &rel) { return rel.empty() ? fs::path() : job.owner(rel); };
+    const std::string hg = norm_rel(tag_get(cfg, dir_of(g), g, "interface_bitmaps[0].hud_globals"));
+    const std::string mhg = fs::exists(job.original / from_u8(g)) ? norm_rel(tag_get(cfg, job.original, g, "interface_bitmaps[0].hud_globals")) : "";
+    if (hg.empty() || mhg.empty() || dir_of(hg).empty() || !fs::exists(job.original / from_u8(mhg))) return;
+    std::set<std::string> deps;
+    for (const std::string root : {job.scenario + ".scenario", g}) {
+        for (auto &d : tag_dependencies(job, root, true)) deps.insert(d);
+        deps.insert(root);
+    }
+    std::set<long long> used[2];   // pickup names, vehicle and seat names
+    auto add = [](std::set<long long> &s, long long v) {
+        if (v >= 0 && v < 65535) s.insert(v);
+    };
+    for (auto &dep : deps) {
+        const std::string ext = fs::path(from_u8(dep)).extension().u8string();
+        const bool item = ext == ".weapon" || ext == ".equipment", unit = ext == ".biped" || ext == ".vehicle";
+        if (!item && !unit) continue;
+        fs::path own = job.owner(dep);
+        tagfile::Tag t;
+        if (own.empty() || !t.load(own / from_u8(dep))) continue;
+        tagfile::Elem r = t.root();
+        if (item) {
+            const long long i = r.integer("pickup text index");
+            add(used[0], i);
+            if (ext == ".weapon" && r.block("magazines").size() > 0 && i >= 0 && i < 65535) add(used[0], i + 1);
+        } else {
+            tagfile::Block seats = r.block("seats");
+            if (seats.size() == 0) continue;   // (the game shows a unit's name only for getting into it)
+            add(used[1], r.integer("hud text message index"));
+            for (size_t k = 0; k < seats.size(); k++) add(used[1], seats[k].integer("hud text message index"));
+        }
+    }
+    static const char *keys[2] = {"item_message_text", "alternate_icon_text"};
+    static const char *labels[2] = {"pickup names", "vehicle and seat names"};
+    std::vector<std::string> what;
+    for (int li = 0; li < 2; li++) {
+        if (used[li].empty()) continue;
+        const std::string fl = norm_rel(tag_get(cfg, dir_of(hg), hg, keys[li])), ml = norm_rel(tag_get(cfg, job.original, mhg, keys[li]));
+        const fs::path fdir = dir_of(fl);
+        if (fl.empty() || ml.empty() || fdir.empty()) continue;
+        tagfile::EditTag mine, t;
+        std::vector<tagfile::TagNode> *ms = mine.load(job.original / from_u8(ml)) ? tagfile::block(mine.root(), "strings") : nullptr;
+        std::vector<tagfile::TagNode> *fs_ = t.load(fdir / from_u8(fl)) ? tagfile::block(t.root(), "strings") : nullptr;
+        if (!ms || !fs_) continue;
+        std::vector<long long> back;
+        long long last = -1;
+        for (long long i : used[li]) {
+            if (i >= (long long)ms->size()) continue;
+            if (i >= (long long)fs_->size()) { last = std::max(last, i); back.push_back(i); continue; }
+            std::string *d = tagfile::data((*fs_)[(size_t)i], "string"), *m = tagfile::data((*ms)[(size_t)i], "string");
+            if (d && m && d->size() <= 2 && m->size() > 2) *d = *m, back.push_back(i);   // (left empty: unused, then)
+        }
+        while ((long long)fs_->size() <= last) fs_->push_back((*ms)[fs_->size()]);
+        if (back.empty()) continue;
+        if (fdir != job.fixes && !job.to_fixes(fl, fdir)) continue;
+        if (!t.save(job.fixes / from_u8(fl))) continue;
+        std::string nums;
+        for (size_t k = 0; k < back.size() && k < 8; k++) nums += (k ? ", " : "") + std::to_string(back[k]);
+        what.push_back(std::to_string(back.size()) + " " + labels[li] + " (#" + nums + (back.size() > 8 ? ", ..." : "") + ")");
+    }
+    if (what.empty()) return;
+    std::string list;
+    for (size_t i = 0; i < what.size(); i++) list += (i ? " and " : "") + what[i];
+    job.note("[fix]  brought back from the map's own HUD lists " + list + " its weapons, items and vehicles use, which the "
+             "build's lists had lost (no text, or placeholder text, in the game)");
 }
 
 static void remove_scenario_vehicle(Job &job, const fs::path &xsrc, const std::string &r);

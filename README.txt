@@ -2579,6 +2579,18 @@ out again on a shared file (stock.shared, a pack's) when its tag data is
 a recipe too (format 4, from 1.184): before, its xbox line kept the size
 and hash of the map before that ("Link file not updated for ...:
 couldn't read ..."), so the link didn't name the map that's there.
+From 1.208: the pickup names and vehicle names a map adds to the Xbox's
+HUD lists are kept to what its weapons, items and vehicles use only after
+Perfect Conversion has put the map's own back (before, the names of the
+vehicles it keeps that nothing hands out were dropped: H2 CE Lockout's
+two, Bigass Tropical's). And any name the build's lists end before, or
+left empty, that the map's own lists have is brought back from them (a
+campaign map whose HUD lists stayed the Xbox's lost a weapon's pickup
+name: Trottingham Firefight). Of the "text index is not valid" warnings
+in 60 recent conversions, about a third were these; the rest are the
+maps' own: numbers past their own lists (Custom Edition's own fuel rod cannon's
+ammo line, one past its 47 names; H2 Lockout's seat #45), which show the same in
+Custom Edition.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
