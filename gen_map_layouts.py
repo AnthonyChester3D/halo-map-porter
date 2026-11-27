@@ -59,7 +59,7 @@ def layout(name):   # (size, [(offset, kind, element struct)])
 
 # For telling tags apart by what's in them (maptrim::stock_names): each struct's bytes that a map's build can make
 # differ for the same tag (padding, and the fields Invader's definitions mark cache-only: worked out as the map is
-# built), and its tag IDs that aren't cache-only (another tag named by its ID alone: a predicted resource's), with
+# built, blocks and references included: an object's predicted resources), and its tag IDs that aren't cache-only, with
 # those of the structs inside it and the struct it inherits. A bitmap's pixel data offset (where its pixels landed in
 # the map or the bitmaps.map) too, and a sound's distances and its gain, pitch and skip modifiers (tools fill those
 # in differently when they're left 0: Invader puts in its defaults, Custom Edition's own sounds.map has other values).
@@ -83,7 +83,7 @@ def hashlay(name):   # ([(offset, size)], [offset])
             elif tt['type'] == 'bitfield': size, sub = tt['width'] // 8, None
             else: size, sub = layout(t)[0], t
         for _ in range(f.get('count', 1) * (2 if f.get('bounds') else 1)):
-            if f.get('cache_only') and t not in SPECIAL: masks.append((off, size))
+            if f.get('cache_only'): masks.append((off, size))   # (a block of them too: an object's predicted resources)
             elif t == 'TagID': ids.append(off)
             elif sub:
                 m, i = hashlay(sub)

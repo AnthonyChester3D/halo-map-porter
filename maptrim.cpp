@@ -980,9 +980,18 @@ struct Hasher {
             kids.push_back(hash_range(m.file, m.size, m.model_data + vo, verts * 68));
             kids.push_back(hash_range(m.file, m.size, m.model_data + m.vertex_size + to, (tris + 2) * 2));
         }
+        const MlHash &hs = kMlHash[s];
+        auto masked = [&](size_t o) {
+            for (unsigned k = 0; k < hs.masks; k++) {
+                const MlMask &mk = kMlHashMasks[hs.mask_first + k];
+                if (o >= mk.offset && o < mk.offset + mk.size) return true;
+            }
+            return false;
+        };
         for (unsigned i = 0; i < st.fields; i++) {
             const MlField &f = kMlFields[st.first + i];
             const size_t o = (size_t)f.offset;
+            if (masked(o)) continue;   // (one worked out as the map's built: an object's predicted resources)
             if (f.kind == 0) {
                 refs.push_back(m.index(get32(b, o + 12)));
                 memset(&b[o + 4], 0, 12);
@@ -1004,7 +1013,6 @@ struct Hasher {
                 memset(&b[o], 0, 4);
             }
         }
-        const MlHash &hs = kMlHash[s];
         for (unsigned k = 0; k < hs.masks; k++) {
             const MlMask &mk = kMlHashMasks[hs.mask_first + k];
             if (mk.offset < b.size()) memset(&b[mk.offset], 0, std::min<size_t>(mk.size, b.size() - mk.offset));
@@ -1108,7 +1116,7 @@ StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed
     // The stock tags: each one's hash and name ("weap:weapons\pistol\pistol"), and the names of the tags it names.
     std::unordered_map<uint64_t, std::vector<std::string>> index;
     std::unordered_map<std::string, std::vector<std::string>> named;
-    const std::string want = "HaloMapPorter stock tags 6\t" + std::to_string(hbytes(key.data(), key.size()));
+    const std::string want = "HaloMapPorter stock tags 7\t" + std::to_string(hbytes(key.data(), key.size()));
     {
         std::ifstream f(cache, std::ios::binary);
         std::string line;
