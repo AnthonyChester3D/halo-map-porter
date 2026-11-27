@@ -57,6 +57,47 @@ def layout(name):   # (size, [(offset, kind, element struct)])
     memo[name] = (off, sorted(out))
     return memo[name]
 
+# For telling tags apart by what's in them (maptrim::stock_names): each struct's bytes that a map's build can make
+# differ for the same tag (padding, and the fields Invader's definitions mark cache-only: worked out as the map is
+# built), and its tag IDs that aren't cache-only (another tag named by its ID alone: a predicted resource's), with
+# those of the structs inside it and the struct it inherits. A bitmap's pixel data offset (where its pixels landed in
+# the map or the bitmaps.map) too, and a sound's distances and its gain, pitch and skip modifiers (tools fill those
+# in differently when they're left 0: Invader puts in its defaults, Custom Edition's own sounds.map has other values).
+EXTRA_MASKS = {'BitmapData': [(24, 4)], 'Sound': [(8, 20), (40, 4), (60, 12), (84, 12)]}
+hmemo = {}
+def hashlay(name):   # ([(offset, size)], [offset])
+    if name in hmemo: return hmemo[name]
+    s = types[name]
+    masks, ids, off = [], [], 0
+    if s.get('inherits'):
+        masks, ids = [list(x) for x in hashlay(s['inherits'])]
+        off = layout(s['inherits'])[0]
+    for f in s['fields']:
+        t = f['type']
+        if t == 'pad': masks.append((off, f['size'])); off += f['size']; continue
+        if t in SPECIAL: size, sub = SPECIAL[t][0], None
+        elif t in PRIM: size, sub = PRIM[t], None
+        else:
+            tt = types[t]
+            if tt['type'] == 'enum': size, sub = 2, None
+            elif tt['type'] == 'bitfield': size, sub = tt['width'] // 8, None
+            else: size, sub = layout(t)[0], t
+        for _ in range(f.get('count', 1) * (2 if f.get('bounds') else 1)):
+            if f.get('cache_only') and t not in SPECIAL: masks.append((off, size))
+            elif t == 'TagID': ids.append(off)
+            elif sub:
+                m, i = hashlay(sub)
+                masks += [(off + o, n) for o, n in m]
+                ids += [off + o for o in i]
+            off += size
+    masks += EXTRA_MASKS.get(name, [])
+    merged = []
+    for o, n in sorted(masks):
+        if merged and o <= merged[-1][0] + merged[-1][1]: merged[-1] = (merged[-1][0], max(merged[-1][1], o + n - merged[-1][0]))
+        else: merged.append((o, n))
+    hmemo[name] = (merged, sorted(ids))
+    return hmemo[name]
+
 groups = {x['class']: x['name'] for x in types.values() if x.get('type') == 'struct' and x.get('class') not in (None, 'None')}
 groups['ui_widget_collection'] = groups['tag_collection']   # (the same struct under another fourcc)
 order, index = [], {}
@@ -82,6 +123,12 @@ for n in order:
     structs.append('{%du, %du, %du}' % (size, len(fields), len(fl)))
     fields += ['{%d, %d, %d}' % (o, k, index[e] if k == 1 else -1) for o, k, e in fl]
     field_names += ['"%s"' % names[(n, o)] for o, _, _ in fl]
+hmasks, hids, hstructs = [], [], []
+for n in order:
+    m, i = hashlay(n)
+    hstructs.append('{%du, %du, %du, %du}' % (len(hmasks), len(m), len(hids), len(i)))
+    hmasks += ['{%d, %d}' % x for x in m]
+    hids += ['%d' % x for x in i]
 def wrap(items):
     lines, line = [], '   '
     for it in items:
@@ -95,6 +142,9 @@ out = ['// Where the pointers are in a built map\'s tag data (maptrim.cpp). Gene
       ['};', '// (their names, for saying where something is: each struct\'s, each field\'s)',
        'static const char *const kMlStructNames[] = {'] + wrap(['"%s"' % n for n in order]) + \
       ['};', 'static const char *const kMlFieldNames[] = {'] + wrap(field_names) + \
+      ['};', '// (each struct\'s bytes that differ between builds of the same tag, and its tag IDs: maptrim::stock_names)',
+       'static const MlMask kMlHashMasks[] = {'] + wrap(hmasks or ['{0, 0}']) + ['};', 'static const unsigned short kMlHashIds[] = {'] + \
+      wrap(hids or ['0']) + ['};', 'static const MlHash kMlHash[] = {'] + wrap(hstructs) + \
       ['};', 'static const int kMlBspHeader = %d, kMlBsp = %d;' % (header, bsp),
        'static const unsigned kMlScenarioSyntax = %d, kMlScenarioBsps = %d;   // (the scenario\'s script syntax data, its BSPs)' % (syntax, bsps)]
 open(sys.argv[2], 'w', newline='\n').write('\n'.join(out) + '\n')

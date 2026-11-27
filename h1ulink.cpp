@@ -195,8 +195,13 @@ std::string link_text(const Link &l, std::string &why) {
     std::vector<TagEntry> ce, xb;
     std::string ce_scen, xb_scen;
     if (!read_tags(l.ce_map, ce, ce_scen)) { why = l.mcc ? "couldn't read the MCC map's tags" : "couldn't read the Custom Edition map's tags"; return ""; }
-    deprotect_names(ce);   // (as extracted: the Xbox map has them by these names)
-    unique_names(ce);
+    if (!l.ce_names.empty()) {   // (as extracted: the Xbox map has them by these names)
+        for (auto &[i, p] : l.ce_names)
+            if (i < ce.size()) ce[i].path = p;
+    } else {
+        deprotect_names(ce);
+        unique_names(ce);
+    }
     if (!read_tags(l.xbox_map, xb, xb_scen)) { why = "couldn't read the Xbox map's tags"; return ""; }
     const fs::path &pc = l.pc_file.empty() ? l.ce_map : l.pc_file;
     uint64_t ce_size = 0, xb_size = 0;

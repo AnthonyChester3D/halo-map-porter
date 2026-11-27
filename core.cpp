@@ -510,6 +510,7 @@ struct Job {
     fs::path choices_scenario;            // analysis: the scenario copy the stock choices were added to (backup alongside)
     std::string resources_from;           // convert: where the map's bitmaps.map/sounds.map were read from (for messages)
     std::vector<fs::path> resource_files; // convert: the bitmaps.map/sounds.map/loc.map files read
+    std::vector<std::pair<uint32_t, std::string>> ce_names;   // a protected map's tags as they're extracted (its link's)
     std::shared_ptr<void> extracted;      // convert: keeps the kept extraction it reads (find_extracted) while it runs
     ContentAnalysis *measure = nullptr;   // convert: measure here too when the map doesn't fit (see convert_map)
     // Models the app made lower-detail versions for, as they were before (to take them out again when the map
@@ -20313,6 +20314,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
     h1ulink::Link l;
     l.tool = "Halo Map Porter 1.0 perfect-conversion";
     l.ce_map = job.input_map;
+    l.ce_names = job.ce_names;
     l.xbox_map = output;
     l.pc_file = pc_file;
     l.ce_name = "custom_maps\\" + pc_file.stem().u8string();
@@ -20523,21 +20525,59 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
     // extracted, as the link file names them too. Its data is all there: only the names were scrambled.)
     int deprotected = 0;
     std::string deprotected_scenario;
+    // (and of those, the ones that are Custom Edition's own stock tags, told by what's in them, given back their names;
+    // and the ones that are copies of another of the map's, which what named them names instead)
+    maptrim::StockNames stock_found;
     if (in_game == Game::CE || in_game == Game::MCC) {
         std::vector<h1ulink::TagEntry> tg;
         std::string sc;
         if (h1ulink::read_tags(input, tg, sc)) {
             auto orig = tg;
             deprotected = h1ulink::deprotect_names(tg);
+            if (deprotected && in_game == Game::CE) {
+                fs::path bitmaps, sounds;
+                for (auto &f : job.resource_files) {
+                    if (lower_name(f.filename().u8string()) == "bitmaps.map") bitmaps = f;
+                    if (lower_name(f.filename().u8string()) == "sounds.map") sounds = f;
+                }
+                std::vector<fs::path> stock;
+                std::string id = "stock contents 1\n";
+                for (const fs::path &dir : {bitmaps.empty() ? fs::path() : bitmaps.parent_path(), cfg.ce_dir.empty() ? fs::path() : cfg.ce_dir / "maps"}) {
+                    if (dir.empty() || !stock.empty()) continue;
+                    for (const char *n : {"beavercreek", "bloodgulch", "boardingaction", "carousel", "chillout", "damnation",
+                                          "dangercanyon", "deathisland", "gephyrophobia", "hangemhigh", "icefields", "infinity",
+                                          "longest", "prisoner", "putput", "ratrace", "sidewinder", "timberland", "wizard", "ui"}) {
+                        const fs::path m = dir / (std::string(n) + ".map");
+                        if (fs::is_regular_file(m, ec) && h1ulink::map_version(m) == 609) stock.push_back(m), id += file_identity(m) + "\n";
+                    }
+                }
+                id += file_identity(bitmaps) + "\n" + file_identity(sounds) + "\n";
+                std::vector<uint32_t> renamed;
+                for (size_t i = 0; i < tg.size(); i++)
+                    if (tg[i].path != orig[i].path) renamed.push_back((uint32_t)i);
+                if (!stock.empty()) {
+                    stock_found = maptrim::stock_names(input, renamed, stock, bitmaps, sounds, cfg.cache_dir / "stock_ce_contents.txt", id);
+                    for (auto &[i, path] : stock_found.names)
+                        if (i < tg.size()) tg[i].path = path;
+                }
+            }
             for (auto &t : tg)
                 if (deprotected && t.group == "scnr") deprotected_scenario = t.path;   // (its scenario's too, often)
             const int n = h1ulink::unique_names(tg);
             if ((n > 0 && n <= 64) || deprotected > 0)
                 for (size_t i = 0; i < tg.size(); i++)
                     if (tg[i].path != orig[i].path) name_repairs.push_back({(uint32_t)i, tg[i].path});
+            // (the link file names each tag as it's extracted: a copy by the name of the tag that stands for it)
+            if (deprotected) {
+                job.ce_names = name_repairs;
+                for (auto &[i, rep] : stock_found.same)
+                    if (i < tg.size() && rep < tg.size()) job.ce_names.push_back({i, tg[rep].path});
+            }
         }
     }
     if (!name_repairs.empty()) key += "names made unique 1\n";
+    if (!stock_found.names.empty() || !stock_found.writes.empty())
+        key += "stock names 1 " + std::to_string(stock_found.names.size()) + " " + std::to_string(stock_found.writes.size()) + "\n";
     // Textures kept in the bitmaps.map read, at offsets that point at other textures (a map built against another
     // bitmaps.map: Aerial's h1_spillway, uploaded after its pack's): found there by name; those that aren't there at all
     // come from the Xbox's own at a stock path, after the extraction, or are named in a warning.
@@ -20581,7 +20621,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
         if (!res_dir.empty()) cmd.insert(cmd.end(), {"-m", u8(res_dir)});
         // (bitmaps flagged against their format: extracted from a copy with the flag as the format says)
         fs::path from = input;
-        if (!flag_repairs.empty() || !name_repairs.empty() || !offset_repairs.empty()) {
+        if (!flag_repairs.empty() || !name_repairs.empty() || !offset_repairs.empty() || !stock_found.writes.empty()) {
             const fs::path copy = job.work / "repaired" / input.filename();
             fs::create_directories(copy.parent_path(), ec);
             fs::copy_file(input, copy, fs::copy_options::overwrite_existing, ec);
@@ -20592,6 +20632,11 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                 w.write(b, 2);
             }
             for (auto &[o, v] : offset_repairs) {
+                w.seekp((std::streamoff)o);
+                const char b[4] = {(char)(v & 0xFF), (char)(v >> 8 & 0xFF), (char)(v >> 16 & 0xFF), (char)(v >> 24)};
+                w.write(b, 4);
+            }
+            for (auto &[o, v] : stock_found.writes) {
                 w.seekp((std::streamoff)o);
                 const char b[4] = {(char)(v & 0xFF), (char)(v >> 8 & 0xFF), (char)(v >> 16 & 0xFF), (char)(v >> 24)};
                 w.write(b, 4);
@@ -20637,10 +20682,24 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     wr32(8, (uint32_t)(size + block.size()));
                     std::string list;
                     for (size_t k = 0; k < name_repairs.size() && k < 4; k++) list += (k ? ", " : "") + name_repairs[k].second;
-                    if (deprotected)
+                    if (deprotected) {
                         job.note("[fix]  the map is protected: " + std::to_string(deprotected) + " of its own tags had their names "
                                  "scrambled (\"<protected>\"), its data all there: named \"protected\\<number>\" by their place in "
                                  "the map, as its link file names them, so it can be taken apart and built again");
+                        if (!stock_found.names.empty()) {
+                            std::string some;
+                            for (size_t k = 0; k < stock_found.names.size() && k < 3; k++) some += (k ? ", " : "") + stock_found.names[k].second;
+                            job.note("[fix]  " + std::to_string(stock_found.names.size()) + " of those are Custom Edition's own stock tags "
+                                     "(every byte the same as in its stock maps, and every tag they use, down to their textures' "
+                                     "pixels, their models' vertices and their sounds' samples): given back their names (" + some +
+                                     (stock_found.names.size() > 3 ? ", ..." : "") + "), so the " + std::string(game_name(out_game)) +
+                                     "'s own versions are used for them, as for any map, and drawn on its stock.shared");
+                        }
+                        if (!stock_found.same.empty())
+                            job.note("[fix]  " + std::to_string(stock_found.same.size()) + " more were copies of another of the map's tags "
+                                     "(a stock tag it also keeps by its name, in the bitmaps.map or sounds.map): what used them uses that "
+                                     "one (" + std::to_string(stock_found.writes.size()) + " references)");
+                    }
                     else
                         job.note("[fix]  " + std::to_string(name_repairs.size()) + " of the map's tags shared a path with another of " +
                                  "their kind (which MCC allows; they can't be extracted apart): renamed " + list +

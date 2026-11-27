@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,8 @@ struct MlField { int offset, kind, sub; };   // kind: 0 a reference (its path po
                                              // pointer +4, element struct sub), 2 data (size +0, pointer +12), 3 a pointer
 struct MlStruct { unsigned size, first, fields; };
 struct MlGroup { unsigned fourcc; int root; };
+struct MlMask { unsigned offset, size; };
+struct MlHash { unsigned mask_first, masks, id_first, ids; };
 #include "map_layouts.inc"
 
 const uint32_t kBase = 0x803A6000u;
@@ -797,6 +800,473 @@ std::string tag_memory_report(const fs::path &map) {
     }
     return r;
 }
+// ---- A protected map's stock tags, told by what's in them (stock_names).
+namespace {
+uint64_t hmix(uint64_t h, uint64_t v) {
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= h >> 31;
+    h *= 0xBF58476D1CE4E5B9ull;
+    return h ^ (h >> 29);
+}
+uint64_t hbytes(const char *p, size_t n, uint64_t h = 0x84222325CBF29CE4ull) {
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, p + i, 8);
+        h = (h ^ v) * 0x100000001B3ull;
+        h ^= h >> 32;
+    }
+    for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 0x100000001B3ull;
+    return hmix(h, n);
+}
+int struct_named(const char *name) {
+    for (size_t i = 0; i < sizeof(kMlStructNames) / sizeof(kMlStructNames[0]); i++)
+        if (!strcmp(kMlStructNames[i], name)) return (int)i;
+    return -1;
+}
+bool scrambled(const std::string &p) {
+    bool bad = p.empty();
+    for (unsigned char c : p) bad = bad || c < 32 || strchr("<>:\"|?*", c) != nullptr;
+    return bad;
+}
+std::string group_text(uint32_t g) {
+    std::string s(4, ' ');
+    for (int k = 0; k < 4; k++) s[(size_t)k] = (char)(g >> (24 - 8 * k));
+    return s;
+}
+
+// A Custom Edition map: its tag data (whole), the rest read where it's needed.
+struct CeMap {
+    struct Tag { uint32_t group = 0, id = 0, data = 0; bool external = false; std::string path; };
+    std::ifstream file;
+    uint64_t size = 0;
+    std::string d;
+    uint32_t base = 0;
+    uint64_t model_data = 0, vertex_size = 0, tag_data_offset = 0;
+    std::vector<Tag> tags;
+    std::unordered_map<uint32_t, int> by_id;
+    bool open(const fs::path &p) {
+        file.open(p, std::ios::binary);
+        std::error_code ec;
+        size = fs::file_size(p, ec);
+        std::string h(kHeader, '\0');
+        if (!file || ec || !file.read(&h[0], kHeader) || h.compare(0, 4, "daeh") != 0 || get32(h, 4) != 609) return false;
+        const uint32_t o = get32(h, 0x10), n = get32(h, 0x14);
+        if ((uint64_t)o + n > size || n < 0x28) return false;
+        d.assign(n, '\0');
+        file.seekg(o);
+        if (!file.read(&d[0], n)) return false;
+        tag_data_offset = o;
+        const uint32_t arr = get32(d, 0), count = get32(d, 12);
+        base = arr - 0x28;
+        model_data = get32(d, 20);
+        vertex_size = get32(d, 28);
+        if (arr - base + (uint64_t)count * 32 > d.size()) return false;
+        for (uint32_t i = 0; i < count; i++) {
+            const size_t e = (size_t)(arr - base) + 32 * (size_t)i;
+            Tag t;
+            t.group = get32(d, e);
+            t.id = get32(d, e + 12);
+            t.data = get32(d, e + 20);
+            t.external = get32(d, e + 24) != 0;
+            const uint32_t np = get32(d, e + 16);
+            if (np >= base && np - base < d.size()) t.path = std::string(d.c_str() + (np - base));
+            by_id[t.id] = (int)i;
+            tags.push_back(std::move(t));
+        }
+        return true;
+    }
+    const char *at(uint32_t a, uint64_t n) const {
+        return a >= base && (uint64_t)(a - base) + n <= d.size() ? d.data() + (a - base) : nullptr;
+    }
+    int index(uint32_t id) const {
+        auto it = by_id.find(id);
+        return it == by_id.end() ? -1 : it->second;
+    }
+};
+// A Custom Edition resource map (bitmaps.map, sounds.map): its entries, read when they're asked for. Its stock maps'
+// bitmaps are all in the bitmaps.map (each tag's data an entry, "<path>", its pixels another, "<path>__pixels"; the
+// tag's data pointers from the entry's start, its pixels' offsets in the file), and their sounds' pitch ranges in the
+// sounds.map (an entry by the sound's path: its struct, then its pitch ranges, their pointers from those).
+struct Resource {
+    std::ifstream f;
+    uint64_t size = 0;
+    struct Entry { uint32_t size, offset; };
+    std::vector<Entry> entries;
+    std::unordered_map<std::string, int> by_name;
+    bool open(const fs::path &p) {
+        if (p.empty()) return false;
+        f.open(p, std::ios::binary);
+        std::error_code ec;
+        size = fs::file_size(p, ec);
+        std::string h(16, '\0');
+        if (!f || ec || !f.read(&h[0], 16)) return size = 0, false;
+        const uint32_t paths = get32(h, 4), table = get32(h, 8), count = get32(h, 12);
+        if (paths > size || table > size || (uint64_t)table + (uint64_t)count * 12 > size || table < paths) return size = 0, false;
+        std::string t((size_t)count * 12, '\0'), names(table - paths, '\0');
+        f.seekg(table);
+        if (!f.read(&t[0], (std::streamsize)t.size())) return size = 0, false;
+        f.seekg(paths);
+        if (!f.read(&names[0], (std::streamsize)names.size())) return size = 0, false;
+        for (uint32_t k = 0; k < count; k++) {
+            const uint32_t n = get32(t, 12 * (size_t)k);
+            entries.push_back({get32(t, 12 * (size_t)k + 4), get32(t, 12 * (size_t)k + 8)});
+            if (n < names.size()) by_name.emplace(std::string(names.c_str() + n), (int)k);
+        }
+        return true;
+    }
+    bool read(int k, std::string &out) {
+        if (k < 0 || (size_t)k >= entries.size() || (uint64_t)entries[k].offset + entries[k].size > size) return false;
+        out.assign(entries[k].size, '\0');
+        f.clear();
+        f.seekg(entries[k].offset);
+        return (bool)f.read(&out[0], (std::streamsize)out.size());
+    }
+};
+uint64_t hash_range(std::ifstream &f, uint64_t size, uint64_t off, uint64_t n) {
+    if (off > size || n > size - off || n > (256u << 20)) return hmix(0xBADull, n);
+    std::string b((size_t)n, '\0');
+    f.clear();
+    f.seekg((std::streamoff)off);
+    if (!f.read(&b[0], (std::streamsize)n)) return hmix(0xBADull, n);
+    return hbytes(b.data(), b.size());
+}
+
+// Each tag's own hash (its bytes but those a build can make differ, its textures' pixels, its models' vertices) and
+// the tags it names, in order.
+struct Prep {
+    std::vector<uint64_t> own;
+    std::vector<std::vector<int>> refs;
+    std::vector<bool> walked;
+};
+struct Hasher {
+    CeMap &m;
+    Resource *bitmaps, *sounds;
+    // ((offset * 4 + where, size) -> hash): the map's own pixels (0) and samples (3); the bitmaps.map's (1) and
+    // sounds.map's (2), for every map
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> &pixels;
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> &shared;
+    int bitmap_data, model_part, permutation;
+    size_t samples;   // (a sound permutation's samples: data field)
+    uint64_t content(int where, uint64_t off, uint64_t n) {
+        auto &cache = where == 1 || where == 2 ? shared : pixels;
+        const auto key = std::make_pair(off * 4 + (uint64_t)where, n);
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+        Resource *r = where == 1 ? bitmaps : where == 2 ? sounds : nullptr;
+        const uint64_t h = where == 0 || where == 3 ? hash_range(m.file, m.size, off, n)
+                         : r ? hash_range(r->f, r->size, off, n) : hmix(0xE7ull, n);
+        return cache.emplace(key, h).first->second;
+    }
+    const std::string *view = nullptr;   // a tag's data read from a resource map: there, from `view_base`
+    uint32_t view_base = 0;
+    const char *at(uint32_t a, uint64_t n) const {
+        if (!view) return m.at(a, n);
+        const uint32_t o = a - view_base;
+        return (uint64_t)o + n <= view->size() ? view->data() + o : nullptr;
+    }
+    uint64_t walk(int s, uint32_t a, std::vector<int> &refs, int depth) {
+        const MlStruct &st = kMlStructs[s];
+        const char *p = at(a, st.size);
+        if (!p || depth > 32) return 0xBADull;
+        std::string b(p, st.size);
+        std::vector<uint64_t> kids;
+        if (s == bitmap_data) {
+            const bool ext = get16(b, 14) & 0x100;
+            kids.push_back(content(ext ? 1 : 0, get32(b, 24), get32(b, 28)));
+            b[15] = (char)(b[15] & ~1);   // (the "external" flag)
+        } else if (s == model_part) {
+            const uint64_t tris = get32(b, 72), verts = get32(b, 88), to = get32(b, 76), vo = get32(b, 100);
+            kids.push_back(hash_range(m.file, m.size, m.model_data + vo, verts * 68));
+            kids.push_back(hash_range(m.file, m.size, m.model_data + m.vertex_size + to, (tris + 2) * 2));
+        }
+        for (unsigned i = 0; i < st.fields; i++) {
+            const MlField &f = kMlFields[st.first + i];
+            const size_t o = (size_t)f.offset;
+            if (f.kind == 0) {
+                refs.push_back(m.index(get32(b, o + 12)));
+                memset(&b[o + 4], 0, 12);
+            } else if (f.kind == 1) {
+                const uint32_t n = get32(b, o), v = get32(b, o + 4);
+                memset(&b[o + 4], 0, 8);
+                const unsigned es = kMlStructs[f.sub].size;
+                if (!n) continue;
+                if (n > (1u << 20) || !at(v, (uint64_t)n * es)) { kids.push_back(0xBADull); continue; }
+                for (uint32_t k = 0; k < n; k++) kids.push_back(walk(f.sub, v + k * es, refs, depth + 1));
+            } else if (f.kind == 2) {
+                const uint32_t n = get32(b, o), flags = get32(b, o + 4), file = get32(b, o + 8), v = get32(b, o + 12);
+                memset(&b[o + 4], 0, 16);
+                const char *q = !(flags & 1) && n && v ? at(v, n) : nullptr;
+                if (s == permutation && o == samples && n)   // (in the sounds.map, or in the map where its offset says)
+                    kids.push_back(content(flags & 1 ? 2 : 3, file, n));
+                else kids.push_back(q ? hbytes(q, n) : hmix(0xDA7Aull, n));
+            } else {
+                memset(&b[o], 0, 4);
+            }
+        }
+        const MlHash &hs = kMlHash[s];
+        for (unsigned k = 0; k < hs.masks; k++) {
+            const MlMask &mk = kMlHashMasks[hs.mask_first + k];
+            if (mk.offset < b.size()) memset(&b[mk.offset], 0, std::min<size_t>(mk.size, b.size() - mk.offset));
+        }
+        for (unsigned k = 0; k < hs.ids; k++) {
+            const size_t o = kMlHashIds[hs.id_first + k];
+            refs.push_back(m.index(get32(b, o)));
+            memset(&b[o], 0, 4);
+        }
+        uint64_t h = hbytes(b.data(), b.size(), (uint64_t)s * 0x9E3779B97F4A7C15ull);
+        for (uint64_t k : kids) h = hmix(h, k);
+        return h;
+    }
+};
+Prep prep(CeMap &m, Resource *bitmaps, Resource *sounds, std::map<std::pair<uint64_t, uint64_t>, uint64_t> &shared) {
+    static const int bd = struct_named("BitmapData"), mp = struct_named("ModelGeometryPart"), sp = struct_named("SoundPermutation");
+    static const size_t samples = [] {
+        if (sp >= 0)
+            for (unsigned k = 0; k < kMlStructs[sp].fields; k++)
+                if (!strcmp(kMlFieldNames[kMlStructs[sp].first + k], "samples")) return (size_t)kMlFields[kMlStructs[sp].first + k].offset;
+        return (size_t)-1;
+    }();
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> pixels;
+    Hasher hs{m, bitmaps, sounds, pixels, shared, bd, mp, sp, samples};
+    Prep p;
+    const size_t n = m.tags.size();
+    p.own.resize(n);
+    p.refs.resize(n);
+    p.walked.assign(n, false);
+    std::string entry;
+    for (size_t i = 0; i < n; i++) {
+        const auto &t = m.tags[i];
+        int root = -1;
+        for (auto &g : kMlGroups)
+            if (g.fourcc == t.group) root = g.root;
+        // (a scenario and its BSPs: a level's own, never stock)
+        if (root < 0 || t.group == 0x73636E72u || t.group == 0x73627370u) root = -1;
+        uint32_t at = t.data;
+        hs.view = nullptr;
+        if (root >= 0 && t.external) {
+            // (a bitmap in the bitmaps.map, by its index there; a sound's pitch ranges in the sounds.map, by its path)
+            const unsigned size = kMlStructs[root].size;
+            if (t.group == 0x6269746Du && bitmaps && bitmaps->read((int)t.data, entry) && entry.size() >= size) {
+                hs.view = &entry, hs.view_base = 0, at = 0;
+            } else if (t.group == 0x736E6421u && sounds && m.at(t.data, size)) {
+                auto it = sounds->by_name.find(t.path);
+                std::string e;
+                if (it != sounds->by_name.end() && sounds->read(it->second, e) && e.size() >= size) {
+                    // (the sounds.map's copy of its struct, which the map's leaves partly unfilled; its references
+                    // the map's, which name the map's tags)
+                    entry = e;
+                    const char *own = m.at(t.data, size);
+                    for (unsigned k = 0; k < kMlStructs[root].fields; k++) {
+                        const MlField &f = kMlFields[kMlStructs[root].first + k];
+                        if (f.kind == 0) memcpy(&entry[(size_t)f.offset], own + f.offset, 16);
+                        if (f.kind == 1) put32(entry, (size_t)f.offset + 4, 0);   // (its pitch ranges: right after it)
+                    }
+                    hs.view = &entry, hs.view_base = 0u - size, at = 0u - size;
+                }
+            }
+            if (!hs.view) root = -1;
+        }
+        if (root >= 0 && hs.at(at, kMlStructs[root].size)) {
+            p.own[i] = hmix(t.group, hs.walk(root, at, p.refs[i], 0));
+            p.walked[i] = true;
+        } else {
+            // (a tag that isn't walked, one in the loc.map: by its name, or nothing like any other when it has none)
+            p.own[i] = scrambled(t.path) ? hmix(0x5C2A3B1Eull, i) : hbytes(t.path.data(), t.path.size(), t.group);
+        }
+    }
+    hs.view = nullptr;
+    return p;
+}
+// Ten steps of the tags each tag names (a tag the same as another all the way down, as far as that reaches).
+std::vector<uint64_t> rounds(const Prep &p) {
+    std::vector<uint64_t> h = p.own, next(h.size());
+    for (int r = 0; r < 10; r++) {
+        for (size_t i = 0; i < h.size(); i++) {
+            if (!p.walked[i]) { next[i] = h[i]; continue; }
+            uint64_t x = p.own[i];
+            for (int j : p.refs[i]) x = hmix(x, j < 0 ? 0x4E4F4E45ull : h[(size_t)j]);
+            next[i] = x;
+        }
+        h.swap(next);
+    }
+    return h;
+}
+std::string lower_text(std::string s) {
+    for (auto &c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+}   // namespace
+
+StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed, const std::vector<fs::path> &stock_maps,
+                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key) {
+    StockNames found;
+    if (renamed.empty() || stock_maps.empty()) return found;
+    Resource bm, sn;
+    Resource *bmp = bm.open(bitmaps_map) ? &bm : nullptr, *snp = sn.open(sounds_map) ? &sn : nullptr;
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> shared;   // (the bitmaps.map's pixels: hashed once)
+    // The stock tags: each one's hash and name ("weap:weapons\pistol\pistol"), and the names of the tags it names.
+    std::unordered_map<uint64_t, std::vector<std::string>> index;
+    std::unordered_map<std::string, std::vector<std::string>> named;
+    const std::string want = "HaloMapPorter stock tags 6\t" + std::to_string(hbytes(key.data(), key.size()));
+    {
+        std::ifstream f(cache, std::ios::binary);
+        std::string line;
+        if (f && std::getline(f, line) && line == want) {
+            while (std::getline(f, line)) {
+                std::vector<std::string> v;
+                size_t a = 0;
+                for (size_t b; (b = line.find('\t', a)) != std::string::npos; a = b + 1) v.push_back(line.substr(a, b - a));
+                v.push_back(line.substr(a));
+                if (v.size() == 3 && v[0] == "H") index[std::strtoull(v[1].c_str(), nullptr, 16)].push_back(v[2]);
+                else if (v.size() >= 2 && v[0] == "R") named[v[1]].assign(v.begin() + 2, v.end());
+            }
+        }
+    }
+    if (index.empty()) {
+        for (auto &sm : stock_maps) {
+            CeMap s;
+            if (!s.open(sm)) continue;
+            Prep p = prep(s, bmp, snp, shared);
+            const auto h = rounds(p);
+            auto name = [&](int j) { return j < 0 ? std::string("-") : group_text(s.tags[(size_t)j].group) + ":" + s.tags[(size_t)j].path; };
+            for (size_t i = 0; i < s.tags.size(); i++) {
+                if (!p.walked[i]) continue;
+                const std::string n = name((int)i);
+                auto &v = index[h[i]];
+                if (std::find(v.begin(), v.end(), n) == v.end()) v.push_back(n);
+                if (!named.count(n)) {
+                    auto &r = named[n];
+                    for (int j : p.refs[i]) r.push_back(name(j));
+                }
+            }
+        }
+        if (index.empty()) return found;
+        std::error_code ec;
+        fs::create_directories(cache.parent_path(), ec);
+        std::ofstream f(cache, std::ios::binary | std::ios::trunc);
+        f << want << "\n";
+        char hex[24];
+        for (auto &[h, v] : index)
+            for (auto &n : v) {
+                snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+                f << "H\t" << hex << "\t" << n << "\n";
+            }
+        for (auto &[n, r] : named) {
+            f << "R\t" << n;
+            for (auto &x : r) f << "\t" << x;
+            f << "\n";
+        }
+    }
+    // The map's.
+    CeMap m;
+    if (!m.open(map)) return found;
+    Prep p = prep(m, bmp, snp, shared);
+    const auto h = rounds(p);
+    std::set<std::string> kept;   // (paths it has as they were: never given to another tag)
+    std::vector<bool> is_renamed(m.tags.size(), false);
+    for (uint32_t i : renamed)
+        if (i < m.tags.size()) is_renamed[i] = true;
+    for (size_t i = 0; i < m.tags.size(); i++)
+        if (!is_renamed[i]) kept.insert(lower_text(group_text(m.tags[i].group) + ":" + m.tags[i].path));
+    std::map<uint32_t, std::vector<std::string>> cand;
+    for (uint32_t i : renamed) {
+        if (i >= m.tags.size() || !p.walked[i]) continue;
+        auto it = index.find(h[i]);
+        if (it == index.end()) continue;
+        std::vector<std::string> c;
+        for (auto &n : it->second)
+            if (n.compare(0, 4, group_text(m.tags[i].group)) == 0 && !kept.count(lower_text(n))) c.push_back(n);
+        std::sort(c.begin(), c.end());
+        if (!c.empty()) cand[i] = c;
+    }
+    std::map<uint32_t, std::string> asg;
+    std::set<std::string> used;
+    auto give = [&](uint32_t i, const std::string &n) {
+        if (asg.count(i) || used.count(lower_text(n))) return false;
+        asg[i] = n;
+        used.insert(lower_text(n));
+        return true;
+    };
+    for (auto &[i, c] : cand)
+        if (c.size() == 1) give(i, c[0]);
+    // (stock tags alike all the way down, the pistol's and the needler's "ready" effects: the name the stock tag that
+    // names it gives it there, from a tag named or found)
+    for (int pass = 0; pass < 10; pass++) {
+        bool more = false;
+        for (size_t i = 0; i < m.tags.size(); i++) {
+            if (!p.walked[i]) continue;
+            const std::string self = asg.count((uint32_t)i) ? asg[(uint32_t)i]
+                                   : is_renamed[i] ? std::string() : group_text(m.tags[i].group) + ":" + m.tags[i].path;
+            auto it = named.find(self);
+            if (self.empty() || it == named.end() || it->second.size() != p.refs[i].size()) continue;
+            for (size_t k = 0; k < p.refs[i].size(); k++) {
+                const int j = p.refs[i][k];
+                if (j < 0 || asg.count((uint32_t)j) || !cand.count((uint32_t)j)) continue;
+                const auto &c = cand[(uint32_t)j];
+                if (std::find(c.begin(), c.end(), it->second[k]) != c.end() && give((uint32_t)j, it->second[k])) more = true;
+            }
+        }
+        if (!more) break;
+    }
+    for (auto &[i, c] : cand)
+        for (auto &n : c)
+            if (give(i, n)) break;
+    for (auto &[i, n] : asg) found.names.push_back({i, n.substr(5)});
+    // Tags the same as another of the map's (a protected map's copies of its own stock tags, kept by name in the
+    // resource maps, under scrambled names: Canyon's 939 sounds): one kept by its name, or one given back its name, or
+    // the first, stands for them all, and what names the others names it.
+    std::map<std::pair<uint32_t, uint64_t>, std::vector<uint32_t>> alike;
+    for (size_t i = 0; i < m.tags.size(); i++)
+        if (p.walked[i]) alike[{m.tags[i].group, h[i]}].push_back((uint32_t)i);
+    std::unordered_map<uint32_t, uint32_t> to;   // (tag ID -> the ID of the tag that stands for it)
+    for (auto &[k, v] : alike) {
+        if (v.size() < 2) continue;
+        uint32_t rep = v[0];
+        int best = 0;
+        for (uint32_t i : v) {
+            const int rank = !is_renamed[i] ? 2 : asg.count(i) ? 1 : 0;
+            if (rank > best) best = rank, rep = i;
+        }
+        for (uint32_t i : v)
+            if (i != rep && is_renamed[i] && !asg.count(i)) {
+                found.same.push_back({i, rep});
+                to[m.tags[i].id] = m.tags[rep].id;
+            }
+    }
+    if (to.empty()) return found;
+    // (every reference and tag ID in the map's tag data that names one of those: where it is in the file)
+    const uint64_t tdo = m.tag_data_offset;
+    std::set<uint64_t> done;
+    std::function<void(int, uint32_t, int)> visit = [&](int s, uint32_t a, int depth) {
+        const MlStruct &st = kMlStructs[s];
+        if (depth > 32 || !m.at(a, st.size)) return;
+        const size_t o0 = (size_t)(a - m.base);
+        auto put = [&](size_t o) {
+            auto it = to.find(get32(m.d, o));
+            if (it != to.end() && done.insert(tdo + o).second) found.writes.push_back({tdo + o, it->second});
+        };
+        for (unsigned i = 0; i < st.fields; i++) {
+            const MlField &f = kMlFields[st.first + i];
+            if (f.kind == 0) put(o0 + (size_t)f.offset + 12);
+            else if (f.kind == 1) {
+                const uint32_t n = get32(m.d, o0 + f.offset), v = get32(m.d, o0 + f.offset + 4);
+                const unsigned es = kMlStructs[f.sub].size;
+                if (n && n <= (1u << 20) && m.at(v, (uint64_t)n * es))
+                    for (uint32_t k = 0; k < n; k++) visit(f.sub, v + k * es, depth + 1);
+            }
+        }
+        const MlHash &hs = kMlHash[s];
+        for (unsigned k = 0; k < hs.ids; k++) put(o0 + kMlHashIds[hs.id_first + k]);
+    };
+    for (auto &t : m.tags) {
+        if (t.external) continue;
+        for (auto &g : kMlGroups)
+            if (g.fourcc == t.group) visit(g.root, t.data, 0);
+    }
+    return found;
+}
+
 ResourceCheck check_bitmap_resources(const fs::path &map, const fs::path &bitmaps_map) {
     ResourceCheck r;
     std::string res, d;

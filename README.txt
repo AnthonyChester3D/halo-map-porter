@@ -2557,6 +2557,11 @@ reads (bitmaps.map names each by its tag and number), and extracted from
 there; those not in it at all come from the Xbox's own where one is at
 the same path, and the rest are named in a warning. (Of the Workshop
 maps here, h1_spillway is the one: a few packs have 14 or 15 such.)
+From 1.204: a protected map's scrambled tags that are Custom Edition's own
+stock tags are given back their names, told by what's in them (see "This
+map is protected"), so the Xbox's own versions are used for them and they
+draw on stock.shared and the stock tag pool, as in any map; and its
+scrambled copies of tags it also keeps by name are swapped for those.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
@@ -3033,6 +3038,34 @@ Framerate drops or stutters while turning (Xbox)
     place in the map, which the link file does too, so such a map can still
     be linked. A map scrambled some other way still gives this message:
     use an unprotected copy instead (for example the map's MCC release).
+    From 1.204, the scrambled tags that are Custom Edition's own stock tags
+    get their names back: each one is compared with every tag in Custom
+    Edition's stock maps (and their textures and sounds in its bitmaps.map
+    and sounds.map) byte for byte, but for the bytes a build can make differ
+    (padding, the fields worked out as a map is built, pointers, where
+    pixels, vertices or samples landed in the file, and a sound's distances
+    and gain, pitch and skip modifiers, which tools fill in differently),
+    with its textures' pixels, its models' vertices and its sounds'
+    samples, and with every tag it uses, ten steps down: a stock tag it uses
+    must be stock too (a stock weapon whose projectile was changed keeps its
+    scrambled name, so the Xbox's stock one doesn't take its place). Two
+    stock tags alike all the way down (the pistol's and the needler's
+    "ready" effects) get the name the stock tag that uses them gives them.
+    Those then come from the Xbox's own tags at that path, as in any map,
+    and draw on stock.shared and the stock tag pool. A scrambled tag that's
+    the same as another of the map's (a copy of a stock tag the map also
+    keeps by its name, in the bitmaps.map or sounds.map) is swapped for it
+    where the map uses it. The archive's 134 maps scrambled this way (128
+    multiplayer, 6 campaign): 203,828 scrambled tags, 113,122 given back
+    (the median map 65%), 3,162 copies swapped: effects 72%, particles
+    90%, shaders 62%, damage 77%, decals 89%, models 52%, weapons 30%.
+    Their scrambled textures and sounds mostly aren't Custom Edition's (505
+    of 15,929 textures, 425 of 17,275 sounds), being the author's or from
+    the campaign; the textures and sounds such maps
+    keep in the bitmaps.map and sounds.map aren't scrambled (the game finds
+    them by name) and were always the Xbox's own. Learned once from the
+    stock maps (a few seconds) and kept as stock_ce_contents.txt in the
+    app's data folder.
 
 "Xbox output needs Xbox stock tags"
     Settings tab: set the Xbox tags folder (or the Xbox maps folder).

@@ -54,4 +54,24 @@ struct ResourceCheck {
     std::vector<std::string> missing;
 };
 ResourceCheck check_bitmap_resources(const fs::path &map, const fs::path &bitmaps_map);
+
+// A protected Custom Edition map's tags whose names were scrambled (`renamed`: their places in its tag array), told by
+// what's in them: one that's Custom Edition's own stock tag (one of its stock maps', `stock_maps`) byte for byte,
+// whose tags it names are too (and theirs, ten steps down), is given back that tag's path (`names`). Every byte of each
+// tag is compared but those a build can make differ (padding, the fields Invader's definitions mark cache-only,
+// pointers, where its pixels, vertices or samples landed in the file, a sound's distances and gain, pitch and skip
+// modifiers), with its textures' pixels, its models' vertices and triangles and its sounds' samples; the tags it names
+// by what they are. (The stock maps' bitmaps and sounds are read from the bitmaps.map and sounds.map, where Custom
+// Edition keeps them.) Stock tags alike all the way down (the pistol's and the needler's "ready" effects) take the
+// name the stock tag that names them gives them there. A scrambled tag the same as another of the map's (a copy of a
+// stock tag it also keeps by name) is `same` as that one, and `writes` (the map's file offsets, and the IDs to put
+// there) make the references and tag IDs that named it name that one. What the stock maps hold is kept in `cache`,
+// made again when `key` differs.
+struct StockNames {
+    std::vector<std::pair<uint32_t, std::string>> names;    // (index, path)
+    std::vector<std::pair<uint32_t, uint32_t>> same;        // (index, the index of the tag it's the same as)
+    std::vector<std::pair<uint64_t, uint32_t>> writes;      // (file offset, tag ID)
+};
+StockNames stock_names(const fs::path &map, const std::vector<uint32_t> &renamed, const std::vector<fs::path> &stock_maps,
+                       const fs::path &bitmaps_map, const fs::path &sounds_map, const fs::path &cache, const std::string &key);
 }   // namespace maptrim
