@@ -473,6 +473,9 @@ static bool parse_failure(const std::string &log_text, Failure &f) {
 
 namespace {
 static int fit_xbox_bitmap_sizes(const fs::path &p);
+static int cube_3d_textures(const fs::path &p);
+std::map<std::string, std::set<std::string>> find_referrers(const std::vector<fs::path> &dirs, const std::set<std::string> &targets,
+                                                            const std::vector<std::string> &roots);
 static int fit_power_of_two(const fs::path &p);
 static int terminate_string_list(const fs::path &p);
 
@@ -502,6 +505,7 @@ struct Job {
     std::vector<std::string> kept_vehicles; // vehicles with no slot kept for the Halo Universal XBE
     std::set<std::string> switch_vehicles;  // vehicles that are a map's options (drop_dead_placements): kept as they are
     std::set<std::string> retyped_globals;  // script globals given another number type (fix_script_number_global): once each
+    std::map<std::string, std::string> clash_renames;   // "kind|name" -> the level's thing's new name (fix_script_name_clash)
     std::map<std::string, int> fix_count;
     std::set<std::string> range_checked; // tag kinds (".sound"...) already scanned for out-of-range values
     Game from = Game::Unknown;            // the game the tags came from (convert), if known
@@ -1365,6 +1369,42 @@ struct Job {
         if (msg.find("Object tag has an animation graph but no model tag") != std::string::npos && edit(tag, "animation_graph", "")) {
             note("[fix]  " + tag + ": has no model, so nothing to animate; its animation graph taken off too");
             return true;
+        }
+        // A model with no nodes (an empty one, as protection tools leave: IG-WYS_Beta's): nothing of it is ever drawn,
+        // so the objects that use it have no model instead (Custom Edition draws nothing for it either).
+        if (msg.find("Model has no nodes") != std::string::npos && !scenario.empty()) {
+            auto users = find_referrers(dirs(), {tag}, {scenario + ".scenario", "globals/globals.globals"});
+            static const std::set<std::string> objects{".biped", ".vehicle", ".weapon", ".equipment", ".garbage", ".projectile",
+                ".scenery", ".machine", ".control", ".light_fixture", ".placeholder", ".sound_scenery"};
+            int n = 0;
+            std::string who;
+            for (auto &u : users[tag]) {
+                const size_t dot = u.rfind('.');
+                if (dot == std::string::npos || !objects.count(u.substr(dot))) continue;
+                std::string v;
+                run_process({u8(tool(cfg, "invader-edit")), "-t", u8(owner(u)), u, "-G", "model"}, v);
+                if (norm_rel(v) != norm_rel(tag) && norm_rel(v) + ".model" != norm_rel(tag) && norm_rel(v) + ".gbxmodel" != norm_rel(tag)) continue;
+                if (edit(u, "model", "")) { n++; who += (who.empty() ? "" : ", ") + u; }
+            }
+            if (n) {
+                note("[fix]  " + tag + ": an empty model (no nodes: nothing to draw); " + who + (n == 1 ? " has" : " have") +
+                     " no model now, drawn the same (nothing)");
+                return true;
+            }
+        }
+        // A 3D texture whose sides aren't all one size (256x256x32): the Xbox's Invader lays out only cubes. Made a
+        // cube of its shortest side (32x32x32), each layer the average of the texels it covers, its smaller copies made again.
+        if (msg.find("Cannot (de)swizzle a 3D texture that isn't 1x1x1") != std::string::npos) {
+            fs::path own = owner(tag);
+            if (!own.empty() && (own == fixes || to_fixes(tag, own))) {
+                const int n = cube_3d_textures(fixes / from_u8(tag));
+                if (n > 0) {
+                    note("[fix]  " + tag + ": " + std::to_string(n) + " 3D texture" + (n == 1 ? "" : "s") +
+                         " whose sides weren't all one size (the Xbox takes only cubes); made a cube of " + (n == 1 ? "its" : "each one's") +
+                         " shortest side, averaged");
+                    return true;
+                }
+            }
         }
         // One name on more than one object: the first keeps it, the others lose it (the game finds one of them by it).
         static const std::regex name_twice(R"(Object name #\d+ \(([^)]*)\) is used multiple times)");
@@ -2395,6 +2435,7 @@ static bool fix_script_shadow(Job &job, const std::string &err, std::string &wha
 static bool fix_script_navpoint(Job &job, const std::string &err, std::string &what);
 static bool fix_script_ai_as_unit(Job &job, const std::string &err, std::string &what);
 static bool fix_script_number_global(Job &job, const std::string &err, std::string &what);
+static bool fix_script_name_clash(Job &job, const std::string &err, std::string &what);
 static bool fix_script_unplaced_name(Job &job, const std::string &err, std::string &what);
 static bool compact_map_scripts(Job &job, int have, int limit, std::string &what);
 static bool fix_script_missing_tag(Job &job, const std::string &err, std::string &what);
@@ -2624,7 +2665,7 @@ static std::vector<std::string> tag_file_references(const std::string &data) {
 // from the roots. Without it every tag in `dirs` is read, which with a full Xbox tagset (the campaign's levels,
 // characters...) is tens of thousands of files: minutes on a hard disk.
 std::map<std::string, std::set<std::string>> find_referrers(const std::vector<fs::path> &dirs, const std::set<std::string> &targets,
-                                                            const std::vector<std::string> &roots = {}) {
+                                                            const std::vector<std::string> &roots) {
     std::map<std::string, std::set<std::string>> found;
     if (targets.empty()) return found;
     static const std::set<std::string> never = {".bitmap", ".sound", ".model_animations", ".model_collision_geometry", ".physics",
@@ -4404,7 +4445,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
                  fix_script_renamed_tag(job, f.script_error, what) || fix_script_missing_tag(job, f.script_error, what) ||
                  fix_script_unterminated(job, f.script_error, what) ||
                  fix_script_stray_statement(job, f.script_error, what) || fix_script_ai_as_unit(job, f.script_error, what) ||
-                 fix_script_number_global(job, f.script_error, what))) {
+                 fix_script_number_global(job, f.script_error, what) || fix_script_name_clash(job, f.script_error, what))) {
                 none_fixes++;
                 job.note("[scripts] " + what);
                 continue;
@@ -4462,6 +4503,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
                 (fix_script_navpoint(job, f.hsc_error, what) || fix_script_renamed_tag(job, f.hsc_error, what) ||
                  fix_script_missing_tag(job, f.hsc_error, what) ||
                  fix_script_ai_as_unit(job, f.hsc_error, what) || fix_script_number_global(job, f.hsc_error, what) ||
+                 fix_script_name_clash(job, f.hsc_error, what) ||
                  fix_script_unplaced_name(job, f.hsc_error, what))) {
                 none_fixes++;
                 job.note("[scripts] " + what);
@@ -6583,6 +6625,88 @@ static int fit_xbox_bitmap_sizes(const fs::path &p) {
     put_be32(out, 40, ~crc32_of(out.data() + 64, out.size() - 64));
     std::ofstream(p, std::ios::binary) << out;
     return fitted;
+}
+
+// A 3D texture whose sides aren't all one length (asylum's 256x256x32 plasma noise): Invader swizzles only cubes for
+// the Xbox. Made a cube of its shortest side, each texel the average of the ones it covers, byte by byte (formats whose
+// every byte is a channel: A8, Y8, AY8, A8Y8, X8R8G8B8, A8R8G8B8), and its smaller copies made again down to 1x1x1.
+// Returns how many textures were made cubes (0: none, or one in a format this can't average).
+static int cube_3d_textures(const fs::path &p) {
+    BitmapParts bp;
+    if (!bp.read(p) || !bp.nbd) return 0;
+    std::string nb = bp.b, out_pix;
+    const std::string pix = bp.b.substr(bp.pp_off, bp.pp);
+    std::vector<uint32_t> offs;
+    for (uint32_t i = 0; i < bp.nbd; i++) offs.push_back(be32(bp.b, bp.bd_off + 48 * (size_t)i + 24));
+    int made = 0;
+    for (uint32_t i = 0; i < bp.nbd; i++) {
+        const size_t e = bp.bd_off + 48 * (size_t)i;
+        const uint32_t off = offs[i];
+        uint32_t end = (uint32_t)pix.size();
+        for (auto x : offs)
+            if (x > off && x < end) end = x;
+        if (off > pix.size()) return 0;
+        std::string data = pix.substr(off, end - off);
+        const int w = be16(nb, e + 4), h = be16(nb, e + 6), d = be16(nb, e + 8), type = be16(nb, e + 10), fmt = be16(nb, e + 12);
+        if (type == 1 && !(w == h && h == d)) {
+            static const std::map<int, int> bpp{{0, 1}, {1, 1}, {2, 1}, {3, 2}, {10, 4}, {11, 4}};
+            auto b = bpp.find(fmt);
+            const int n = std::min({w, h, d});
+            if (b == bpp.end() || n < 1 || (n & (n - 1)) || w % n || h % n || d % n) return 0;
+            const size_t B = (size_t)b->second;
+            if (data.size() < (size_t)w * h * d * B) return 0;
+            // (the first level, each texel the average of the w/n x h/n x d/n it covers)
+            const int fx = w / n, fy = h / n, fz = d / n;
+            std::string lvl((size_t)n * n * n * B, '\0');
+            for (int z = 0; z < n; z++)
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                        for (size_t c = 0; c < B; c++) {
+                            unsigned long sum = 0;
+                            for (int zz = 0; zz < fz; zz++)
+                                for (int yy = 0; yy < fy; yy++)
+                                    for (int xx = 0; xx < fx; xx++)
+                                        sum += (unsigned char)data[(((size_t)(z * fz + zz) * h + (y * fy + yy)) * w + (x * fx + xx)) * B + c];
+                            const unsigned long cnt = (unsigned long)fx * fy * fz;
+                            lvl[(((size_t)z * n + y) * n + x) * B + c] = (char)((sum + cnt / 2) / cnt);
+                        }
+            std::string nd = lvl;
+            int mips = 0;
+            for (int s = n; s > 1; s /= 2) {
+                const int t = s / 2;
+                std::string next((size_t)t * t * t * B, '\0');
+                for (int z = 0; z < t; z++)
+                    for (int y = 0; y < t; y++)
+                        for (int x = 0; x < t; x++)
+                            for (size_t c = 0; c < B; c++) {
+                                unsigned sum = 0;
+                                for (int k = 0; k < 8; k++)
+                                    sum += (unsigned char)lvl[(((size_t)(2 * z + (k >> 2 & 1)) * s + (2 * y + (k >> 1 & 1))) * s + (2 * x + (k & 1))) * B + c];
+                                next[(((size_t)z * t + y) * t + x) * B + c] = (char)((sum + 4) / 8);
+                            }
+                lvl = next;
+                nd += lvl;
+                mips++;
+            }
+            put_be16(nb, e + 16, (uint16_t)((int16_t)be16(nb, e + 16) * n / w));   // registration point, in pixels
+            put_be16(nb, e + 18, (uint16_t)((int16_t)be16(nb, e + 18) * n / h));
+            put_be16(nb, e + 4, (uint16_t)n);
+            put_be16(nb, e + 6, (uint16_t)n);
+            put_be16(nb, e + 8, (uint16_t)n);
+            put_be16(nb, e + 20, (uint16_t)mips);
+            data = nd;
+            made++;
+        }
+        put_be32(nb, e + 24, (uint32_t)out_pix.size());
+        put_be32(nb, e + 28, (uint32_t)data.size());
+        out_pix += data;
+    }
+    if (!made) return 0;
+    std::string out = nb.substr(0, bp.pp_off) + out_pix + nb.substr(bp.pp_off + bp.pp);
+    put_be32(out, 64 + 48, (uint32_t)out_pix.size());
+    put_be32(out, 40, ~crc32_of(out.data() + 64, out.size() - 64));
+    std::ofstream(p, std::ios::binary) << out;
+    return made;
 }
 
 // A 2D texture whose sides aren't powers of two (Custom Edition draws them; the Xbox's Invader won't build one outside
@@ -12256,6 +12380,73 @@ static bool fix_script_number_global(Job &job, const std::string &err, std::stri
     return false;
 }
 
+// A name that is both a script global and one of the level's own things of another kind: ig-poc_path's trigger volume
+// global cp_1 and its cutscene flag cp_1, in (global cutscene_flag tele_1 cp_1). Custom Edition's compiler reads the
+// name as the kind the place takes; Invader's reads the global first and refuses it. The level's thing is renamed
+// (cp_1_hmp) and each place that takes that kind names it so (one place per error; the global keeps its name).
+static bool fix_script_name_clash(Job &job, const std::string &err, std::string &what) {
+    static const std::regex re(R"(global '([^']+)' is '([^']+)' which cannot convert to '(trigger volume|cutscene flag|cutscene camera point|cutscene recording|device group|ai command list|starting profile|conversation|object name)')");
+    std::smatch m;
+    if (!std::regex_search(err, m, re) || job.scenario.empty()) return false;
+    static const std::map<std::string, std::string> blocks{{"trigger volume", "trigger_volumes"}, {"cutscene flag", "cutscene_flags"},
+        {"cutscene camera point", "cutscene_camera_points"}, {"cutscene recording", "recorded_animations"},
+        {"device group", "device_groups"}, {"ai command list", "command_lists"}, {"starting profile", "player_starting_profile"},
+        {"conversation", "ai_conversations"}, {"object name", "object_names"}};
+    const std::string name = hsc::lower(m[1].str()), kind = m[3].str(), block = blocks.at(kind);
+    fs::path file;
+    int line = 0, col = 0;
+    if (!script_error_place(job, err, file, line, col)) return false;
+    std::ifstream in(file, std::ios::binary);
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    size_t off = 0;
+    for (int l = 1; l < line && off < s.size(); off++) if (s[off] == '\n') l++;
+    off += col > 0 ? col - 1 : 0;
+    size_t end = off;
+    while (end < s.size() && !isspace((unsigned char)s[end]) && s[end] != '(' && s[end] != ')') end++;
+    if (off >= s.size() || hsc::lower(s.substr(off, end - off)) != name) return false;
+    const std::string key = kind + "|" + name;
+    auto done = job.clash_renames.find(key);
+    std::string to;
+    bool renamed = false;
+    if (done != job.clash_renames.end()) to = done->second;
+    else {
+        // The level's thing of that name, and every name the scripts could clash with.
+        const std::string scen = job.scenario + ".scenario";
+        const fs::path own = job.owner(scen);
+        if (own.empty()) return false;
+        std::set<std::string> taken;
+        int index = -1;
+        for (auto &[k, v] : list_values(job.cfg, own, scen)) {
+            const size_t b = k.find('[');
+            if (b == std::string::npos || k.size() < 6 || k.compare(k.size() - 5, 5, ".name") != 0) continue;
+            taken.insert(hsc::lower(v));
+            if (k.compare(0, b, block) == 0 && k.find('[', b + 1) == std::string::npos && hsc::lower(v) == name && index < 0)
+                index = std::atoi(k.c_str() + b + 1);
+        }
+        if (index < 0) return false;
+        std::vector<hsc::Node> top;
+        size_t i = 0;
+        if (hsc::parse(s, i, top, false))
+            for (auto &n : top)
+                if (n.list && n.kids.size() >= 3 && !n.kids[2].list) taken.insert(hsc::lower(n.kids[2].atom));
+        std::string base = name.substr(0, 27);
+        to = base + "_hmp";
+        for (int k = 2; taken.count(to) && k < 100; k++) to = base.substr(0, 25) + "_h" + std::to_string(k);
+        if (taken.count(to)) return false;
+        if (!job.edit(scen, block + "[" + std::to_string(index) + "].name", to)) return false;
+        job.clash_renames[key] = to;
+        renamed = true;
+    }
+    s.replace(off, end - off, to);
+    std::ofstream(file, std::ios::binary) << s;
+    what = "the name " + m[1].str() + " is both a script global (a " + m[2].str() + ") and the level's " + kind +
+           ", which Custom Edition tells apart by the place and the Xbox's compiler doesn't: " +
+           (renamed ? "the " + kind + " is now " + to + ", named so where the scripts take a " + kind
+                    : "named " + to + " here too");
+    return true;
+}
+
 // A nav point type (a waypoint arrow of the HUD globals, e.g. Coldsnap's "orange_landingpad") that the built map's
 // HUD globals doesn't have. merge_map_globals adds the map's own arrows to the Xbox's HUD globals; this is for
 // what that can't cover (no room for more arrows, or the map's HUD globals is missing). The calls naming it use
@@ -15443,7 +15634,7 @@ static void fit_hud_textures(Job &job, const fs::path &xsrc, const std::vector<s
         hud_globals = norm_rel(v);
         if (!hud_globals.empty() && !ends_with(hud_globals, ".hud_globals")) hud_globals += ".hud_globals";
     }
-    auto users = find_referrers({xsrc}, cands);
+    auto users = find_referrers({xsrc}, cands, {});
     size_t hud_before = 0, hud_after = 0, mask_before = 0, mask_after = 0, trim_before = 0, trim_after = 0;
     int fitted = 0, masks = 0, cropped = 0, unmipped = 0;
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> sets;   // HUD tag -> (field, value)

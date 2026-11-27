@@ -2615,6 +2615,18 @@ From 1.209, from a batch of the archive's protected maps:
     reads it by place too), filled out after them.
   - A protected map already in "Map Protected (Fail)" stays there (it
     went into one inside it).
+From 1.210, from the rest of that batch:
+  - A script name that is both a global and one of the level's own
+    things of another kind (ig-poc_path's trigger volume global cp_1 and
+    its cutscene flag cp_1): Custom Edition's compiler tells them apart
+    by the place, the Xbox's doesn't. The level's thing is renamed
+    (cp_1_hmp) and named so where the scripts take that kind.
+  - An empty model (no nodes: IG-WYS_Beta's, as protection tools leave)
+    is taken off the objects that use it; they draw nothing, as before.
+  - A 3D texture whose sides aren't one length (Asylum's 256x256x32
+    plasma noise) is made a cube of its shortest side, averaged: the
+    Xbox's Invader lays out only cubes.
+  - The window's title says the version again (1.209's said 1.208).
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
