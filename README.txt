@@ -2627,6 +2627,14 @@ From 1.210, from the rest of that batch:
     plasma noise) is made a cube of its shortest side, averaged: the
     Xbox's Invader lays out only cubes.
   - The window's title says the version again (1.209's said 1.208).
+From 1.211:
+  - Asylum's 3D texture fix now runs: Invader prints that error bare
+    (no "ERROR:" before it), so the build's failure wasn't read as one
+    and no fix was tried.
+  - The Perfect Conversion check takes those 1.210 fixes as the same:
+    a level's thing renamed because a script global has its name, and
+    an empty model (no nodes) taken off an object, its animation graph
+    with it. ig-poc_path and IG-WYS_Beta converted but didn't link.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

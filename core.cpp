@@ -403,6 +403,16 @@ static bool parse_failure(const std::string &log_text, Failure &f) {
             size_t a = f.script_error.find_first_not_of(' ');
             if (a != std::string::npos) f.script_error = f.script_error.substr(a);
         }
+        // (a message printed bare, with no ERROR: before it, the failing tag on the next line: "Cannot (de)swizzle a 3D
+        // texture that isn't 1x1x1" / "Failed to compile tag x.bitmap")
+        if (f.msg.empty() && l.rfind("Cannot ", 0) == 0 && i + 1 < lines.size() && lines[i + 1].rfind("Failed to compile tag ", 0) == 0) {
+            f.msg = l;
+            while (!f.msg.empty() && (f.msg.back() == '\r' || f.msg.back() == ' ')) f.msg.pop_back();
+            f.tag = lines[i + 1].substr(22);
+            while (!f.tag.empty() && (f.tag.back() == ' ' || f.tag.back() == '\r')) f.tag.pop_back();
+            std::replace(f.tag.begin(), f.tag.end(), '\\', '/');
+            return true;
+        }
         if (l.rfind("FATAL ERROR:", 0) == 0 || l.rfind("ERROR:", 0) == 0) {
             f.msg = l.substr(l.find(':') + 1);
             size_t a = f.msg.find_first_not_of(' ');

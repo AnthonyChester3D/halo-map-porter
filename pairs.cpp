@@ -371,6 +371,9 @@ static bool same_copy(const std::string &va, const std::string &vb) {
     return sa == sb;
 }
 
+// The Custom Edition map's models with no nodes (empty: nothing of them drawn), found before the tags are compared.
+static std::set<std::string> g_empty_models;
+
 void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Result &r, std::set<std::string> &hit,
              const std::function<bool(const std::string &)> &ce_has) {
     if (object_group(g)) {
@@ -666,6 +669,31 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
                 note = true;
             }
         }
+        // An empty model (no nodes: nothing of it drawn; Invader won't build it) taken off the object: none.
+        auto empty_model = [&](const std::string &v) {
+            if (v.size() <= 1) return false;
+            std::string t = dep_key(v).substr(1);
+            std::replace(t.begin(), t.end(), '\\', '/');
+            return g_empty_models.count(t) > 0;
+        };
+        if (object_group(g) && gk == "model" && (vb.size() <= 1 || vb == "(none)") && empty_model(va)) {
+            d.ce += " (an empty model: no nodes, nothing drawn)";
+            note = true;
+        }
+        // A level's thing renamed (cp_1_hmp) because a script global has its name (the Xbox's compiler reads the
+        // global first): only the scripts read the name, and they name it so.
+        {
+            static const std::set<std::string> things{"trigger_volumes[].name", "cutscene_flags[].name", "cutscene_camera_points[].name",
+                "recorded_animations[].name", "device_groups[].name", "command_lists[].name", "player_starting_profile[].name",
+                "ai_conversations[].name", "object_names[].name"};
+            static const std::regex renamed(R"(^(.*)_(hmp|h\d+)$)");
+            std::smatch rm;
+            if (g == "scenario" && things.count(gk) && std::regex_match(vb, rm, renamed) && !rm[1].str().empty() &&
+                va.compare(0, rm[1].length(), rm[1].str()) == 0) {
+                d.ce += " (renamed: a script global has its name)";
+                note = true;
+            }
+        }
         // An object's animation graph with no model (nothing for it to move; Invader won't build it): none.
         if (object_group(g) && gk == "animation_graph" && (vb.size() <= 1 || vb == "(none)")) {
             auto m = A.find("model");
@@ -676,7 +704,7 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
                 std::replace(t.begin(), t.end(), '\\', '/');
                 unreadable = !ce_has(t);
             }
-            if (m == A.end() || m->second.size() <= 1 || unreadable) {
+            if (m == A.end() || m->second.size() <= 1 || unreadable || (m != A.end() && empty_model(m->second))) {
                 d.ce += " (the object has no model: nothing to animate)";
                 note = true;
             }
@@ -797,6 +825,16 @@ Result check(const std::string &ce_dir, const std::string &xbox_dir) {
         }
         return reach.count(key) > 0;
     };
+    g_empty_models.clear();
+    for (auto &[key, fa] : A) {
+        if (!ends(key, ".gbxmodel") && !ends(key, ".model")) continue;
+        Flat f;
+        if (!tagedit::flatten(fa.file, f)) continue;
+        bool nodes = false;
+        for (auto &[k, v] : f)
+            if (k == "nodes.size" && v != "0") nodes = true;
+        if (!nodes) g_empty_models.insert(key);
+    }
     std::set<std::string> hit;
     for (auto &[key, fa] : A) {
         std::string g = key.substr(key.rfind('.') + 1);
