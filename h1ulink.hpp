@@ -71,7 +71,8 @@ std::string sha256_hex(const std::string &bytes);
 
 // The Xbox map `map` rewritten after its link files were written (drawing on stock.shared or a pack's shared file):
 // every link file beside it naming it gets its xbox line (size and hash), Xbox scenario and Xbox tag IDs read again
-// from the map as it is now. How many were rewritten; `why` names any that couldn't be.
+// from the map as it is now (a map whose tag data is a recipe, format 4, only its size and hash: its tag IDs are as
+// it was built). How many were rewritten; `why` names any that couldn't be.
 int refresh_xbox(const std::filesystem::path &map, std::string &why);
 
 }   // namespace h1ulink

@@ -435,7 +435,7 @@ int refresh_xbox(const fs::path &map, std::string &why) {
     std::vector<TagEntry> xb;
     std::string xb_scen, xb_hash;
     uint64_t xb_size = 0;
-    bool read = false;
+    bool read = false, ids_known = false;
     int n = 0;
     for (auto &e : fs::directory_iterator(dir, ec)) {
         if (lower(e.path().extension().u8string()) != ".h1ulink" || !e.is_regular_file(ec)) continue;
@@ -460,20 +460,27 @@ int refresh_xbox(const fs::path &map, std::string &why) {
             }
         if (!ours) continue;
         if (!read) {
-            if (!read_tags(map, xb, xb_scen) || (xb_hash = map_hash(map, &xb_size)).empty()) {
+            if ((xb_hash = map_hash(map, &xb_size)).empty()) {
                 why = "couldn't read " + map.u8string();
                 return n;
             }
+            // (a map drawing on shared files keeps its tag data as a recipe, which read_tags can't read: its tag IDs
+            // and scenario are as it was built, which its link has, so only its size and hash are written again)
+            ids_known = read_tags(map, xb, xb_scen);
             read = true;
+        }
+        std::string out;
+        if (!ids_known) {
+            for (auto &l : lines)
+                out += l.rfind("xbox ", 0) == 0 ? "xbox " + xbox_line_name(l) + "   " + std::to_string(xb_size) + "   " + xb_hash + "\n" : l + "\n";
         }
         std::map<std::pair<std::string, std::string>, uint32_t> ids;
         for (auto &t : xb) ids[{key_group(t.group), t.path}] = t.id;
         std::map<std::pair<std::string, std::string>, bool> listed;
-        std::string out;
         char b[16];
         // (the Xbox's own tags go where they were, else before the checks)
         size_t xb_only_at = std::string::npos, checks_at = std::string::npos;
-        for (auto &l : lines) {
+        for (auto &l : ids_known ? lines : std::vector<std::string>{}) {
             if (l.rfind("xbox ", 0) == 0) {
                 const std::string name = xbox_line_name(l);
                 out += "xbox " + name + "   " + std::to_string(xb_size) + "   " + xb_hash + "\n";
@@ -508,8 +515,10 @@ int refresh_xbox(const fs::path &map, std::string &why) {
             snprintf(b, sizeof b, "%08x", t.id);
             own += "tag " + t.group + " - " + b + " " + t.path + "\n";
         }
-        if (xb_only_at == std::string::npos) xb_only_at = checks_at == std::string::npos ? out.size() : checks_at;
-        out.insert(xb_only_at, own);
+        if (ids_known) {
+            if (xb_only_at == std::string::npos) xb_only_at = checks_at == std::string::npos ? out.size() : checks_at;
+            out.insert(xb_only_at, own);
+        }
         if (out == text) continue;
         const fs::path tmp = e.path().u8string() + ".new";
         {

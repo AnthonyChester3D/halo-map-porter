@@ -2574,6 +2574,11 @@ the model's first shader when one does. A protected map's own models
 LODs-window choices to that map: they're saved for it alone, a line for
 every map is never read for one, and the map is known by its file's name
 (its scenario's, "protected\0" in most, was every protected map's).
+From 1.207: a map's link file is brought up to date after the map is laid
+out again on a shared file (stock.shared, a pack's) when its tag data is
+a recipe too (format 4, from 1.184): before, its xbox line kept the size
+and hash of the map before that ("Link file not updated for ...:
+couldn't read ..."), so the link didn't name the map that's there.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
