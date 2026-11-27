@@ -2564,6 +2564,16 @@ draw on stock.shared and the stock tag pool, as in any map; and its
 scrambled copies of tags it also keeps by name are swapped for those.
 From 1.205: the lists a build works out for itself (an object's predicted
 resources) are left out of that comparison too: 546 more given back.
+From 1.206: a protected map whose scenario had its kind scrambled too (H2
+CE's Ascension, Coagulation, Sanctuary, Warlock and Zanzibar: "prot")
+converts: it's made a scenario again (before, "No scenario tag found"). A
+model's shader entries that name no shader (Lockout's scenery), which
+Invader won't build, are taken out when no part draws with them, or given
+the model's first shader when one does. A protected map's own models
+(numbered "protected\<number>", as every protected map's are) keep their
+LODs-window choices to that map: they're saved for it alone, a line for
+every map is never read for one, and the map is known by its file's name
+(its scenario's, "protected\0" in most, was every protected map's).
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

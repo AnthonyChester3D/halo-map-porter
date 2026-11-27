@@ -1329,6 +1329,35 @@ struct Job {
                 }
             }
         }
+        // A model's shader entries naming no shader (H2 CE Lockout's scenery: five of seven), which Invader won't
+        // build: the ones after the last a part draws with taken out, and one a part draws with given the model's
+        // first shader (the game drew nothing there).
+        if (msg.find("ModelShaderReference::shader must not be null") != std::string::npos) {
+            fs::path own = owner(tag);
+            if (!own.empty() && (own == fixes || to_fixes(tag, own))) {
+                auto shaders = lines_of(ask(tag, "-G", "shaders[*].shader"));
+                auto used = lines_of(ask(tag, "-G", "geometries[*].parts[*].shader_index"));
+                auto none = [](const std::string &v) { return v.empty() || v[0] == '.' || v == "null"; };
+                int last = -1;
+                for (auto &u : used) last = std::max(last, std::atoi(u.c_str()));
+                std::string first;
+                for (auto &v : shaders) if (first.empty() && !none(v)) first = v;
+                std::vector<std::string> cmd{u8(tool(cfg, "invader-edit")), "-n", "-t", u8(fixes), tag};
+                int cut = 0, given = 0;
+                for (int i = (int)shaders.size() - 1; i >= 0; i--) {
+                    if (!none(shaders[(size_t)i])) continue;
+                    if (i > last) cmd.insert(cmd.end(), {"-E", "shaders[" + std::to_string(i) + "]"}), cut++;
+                    else if (!first.empty()) cmd.insert(cmd.end(), {"-S", "shaders[" + std::to_string(i) + "].shader", first}), given++;
+                }
+                std::string out;
+                if ((cut || given) && (given || !first.empty() || last < 0) && run_process(cmd, out) == 0) {
+                    note("[fix]  " + tag + ": " + std::to_string(cut + given) + " of its shader entries named no shader: " +
+                         (cut ? std::to_string(cut) + " no part draws with taken out" : std::string()) + (cut && given ? ", " : "") +
+                         (given ? std::to_string(given) + " a part draws with given its first shader (" + first + ")" : std::string()));
+                    return true;
+                }
+            }
+        }
         // An object with an animation graph and no model (its model left empty, as it couldn't be taken out of the
         // map): the animations go too (nothing is drawn to animate).
         if (msg.find("Object tag has an animation graph but no model tag") != std::string::npos && edit(tag, "animation_graph", "")) {
@@ -2809,6 +2838,17 @@ bool stamp_xbox_checksum(const fs::path &p) {
     out.seekp(0x64);
     out.write(le, 4);
     return (bool)out;
+}
+
+// The map's name for its own choices in the LOD library: its scenario's, or a protected map's file's (its scenario
+// named "protected\<number>", as every protected map's is, and its models numbered the same way: one map's choices
+// for its "protected\1349" would be another's).
+static std::string lod_map_key(const Job &job) {
+    std::string sc = job.scenario;
+    for (auto &c : sc) c = (char)tolower((unsigned char)c);
+    if ((sc.rfind("protected/", 0) == 0 || sc.rfind("protected\\", 0) == 0) && !job.given_map.empty())
+        return job.given_map.stem().u8string();
+    return fs::path(from_u8(job.scenario)).filename().u8string();
 }
 
 // The map's own scenario and BSPs (with each BSP's lightmaps, and the scenario's own text) are used even when
@@ -10190,7 +10230,7 @@ void xbox_lods(Job &job, const std::vector<std::string> &deps) {
 
     lod::Settings lod_settings;
     lod_settings.library = !job.cfg.lod_library.empty() ? job.cfg.lod_library : job.cfg.cache_dir / "lod_library";
-    lod_settings.map = fs::path(from_u8(job.scenario)).filename().u8string();   // (its own choices first)
+    lod_settings.map = lod_map_key(job);   // (its own choices first)
     // (how each shader draws: cut-out parts stay as made in every version)
     std::map<std::string, lod::ShaderLook> looks;
     lod_settings.look = [&](const std::string &tag) {
@@ -11290,7 +11330,7 @@ void xbox_props(Job &job) {
 static LodView make_lod_view(Job &job, const std::string &map_name) {
     LodView v;
     v.map_name = map_name;
-    v.map_key = fs::path(from_u8(job.scenario)).filename().u8string();
+    v.map_key = lod_map_key(job);
     v.update = job.work / "update.txt";
     std::map<std::string, double> radius_of;           // model -> its object's bounding radius
     std::map<std::string, int> per_model = models_on_map(job, &radius_of);   // model -> on the map
@@ -20576,6 +20616,7 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
         }
     }
     if (!name_repairs.empty()) key += "names made unique 1\n";
+    if (deprotected) key += "scenario group 1\n";
     if (!stock_found.names.empty() || !stock_found.writes.empty())
         key += "stock names 1 " + std::to_string(stock_found.names.size()) + " " + std::to_string(stock_found.writes.size()) + "\n";
     // Textures kept in the bitmaps.map read, at offsets that point at other textures (a map built against another
@@ -20669,6 +20710,19 @@ static Result convert_map_impl(const Config &cfg, const fs::path &input_given, G
                     size = fs::file_size(copy, ec);
                 }
                 if (!ec && (uint64_t)tdo + tds == size && rd32(8) == size) {
+                    // (a protected map's scenario with its group scrambled too, H2 CE's "prot": Invader won't extract
+                    // a tag of no group it knows, and the game finds the scenario by its ID alone)
+                    const uint32_t scen = rd32(tdo + 4);
+                    const uint64_t se = tdo + (arr_ptr - base) + (uint64_t)(scen & 0xFFFF) * 32;
+                    const uint32_t was = rd32(se);
+                    if (deprotected && rd32(se + 12) == scen && was != 0x73636E72u) {
+                        wr32(se, 0x73636E72u);
+                        wr32(se + 4, 0xFFFFFFFFu);
+                        wr32(se + 8, 0xFFFFFFFFu);
+                        std::string g(4, ' ');
+                        for (int k = 0; k < 4; k++) g[(size_t)k] = (char)(was >> (24 - 8 * k));
+                        job.note("[fix]  the map's scenario had its kind scrambled too (\"" + g + "\"): made a scenario again");
+                    }
                     std::string block;
                     for (auto &[i, p] : name_repairs) {
                         wr32(tdo + (arr_ptr - base) + (uint64_t)i * 32 + 16, base + tds + (uint32_t)block.size());

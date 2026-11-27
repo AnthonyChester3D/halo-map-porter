@@ -151,7 +151,8 @@ bool read_tags(const fs::path &map, std::vector<TagEntry> &tags, std::string &sc
             size_t z = td.find('\0', p);
             t.path = td.substr(p, z == std::string::npos ? std::string::npos : z - p);
         }
-        if (t.id == scenario_id) scenario = t.path;
+        // (the scenario by its ID, as the game finds it: a protected map's has its group scrambled too, H2 CE's "prot")
+        if (t.id == scenario_id) scenario = t.path, t.group = "scnr";
         tags.push_back(t);
     }
     return true;

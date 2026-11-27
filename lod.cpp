@@ -647,7 +647,8 @@ Choice choice(const Settings &settings, const std::string &model_tag, const std:
         std::vector<std::string> f = split_tabs(l);
         if (f.size() < 3 || tag_key(f[0]) != key) continue;
         const std::string m = line_map(f);
-        if (m.empty()) every.push_back(f);
+        // (a protected map's models, "protected\<number>": each map's own, its line for every map another map's model)
+        if (m.empty()) { if (key.rfind("protected/", 0) != 0) every.push_back(f); }
         else if (!settings.map.empty() && m == lower(settings.map)) mine.push_back(f);
     }
     for (auto *set : {&mine, &every}) {
@@ -683,7 +684,7 @@ Choice choice(const Settings &settings, const std::string &model_tag, const std:
     return c;
 }
 
-bool set_choice(const Settings &settings, const std::string &model_tag, const Choice &c, const std::string &note) {
+bool set_choice(const Settings &settings, const std::string &model_tag, const Choice &chosen_c, const std::string &note) {
     std::lock_guard<std::mutex> g(g_library_lock);
     if (settings.library.empty()) return false;
     std::error_code ec;
@@ -707,6 +708,8 @@ bool set_choice(const Settings &settings, const std::string &model_tag, const Ch
         }
     }
     std::string key = tag_key(model_tag), line;
+    Choice c = chosen_c;
+    if (key.rfind("protected/", 0) == 0 && !settings.map.empty()) c.this_map = true;   // (a protected map's: see choice)
     bool automatic = c.lods == 'a' && c.top == 'a' && c.cards < 0 && c.pieces <= 0;
     if (!automatic || (c.this_map && !settings.map.empty()) || skipped(settings, model_tag, "")) {
         line = model_tag + "\t";

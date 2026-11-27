@@ -857,7 +857,7 @@ struct CeMap {
         file.seekg(o);
         if (!file.read(&d[0], n)) return false;
         tag_data_offset = o;
-        const uint32_t arr = get32(d, 0), count = get32(d, 12);
+        const uint32_t arr = get32(d, 0), scenario = get32(d, 4), count = get32(d, 12);
         base = arr - 0x28;
         model_data = get32(d, 20);
         vertex_size = get32(d, 28);
@@ -869,6 +869,7 @@ struct CeMap {
             t.id = get32(d, e + 12);
             t.data = get32(d, e + 20);
             t.external = get32(d, e + 24) != 0;
+            if (t.id == scenario) t.group = 0x73636E72u;   // (a protected map's can be scrambled)
             const uint32_t np = get32(d, e + 16);
             if (np >= base && np - base < d.size()) t.path = std::string(d.c_str() + (np - base));
             by_id[t.id] = (int)i;

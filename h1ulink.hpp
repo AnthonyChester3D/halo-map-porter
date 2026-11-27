@@ -19,7 +19,8 @@ std::string map_hash(const std::filesystem::path &map, uint64_t *size = nullptr)
 struct TagEntry { std::string group; uint32_t id = 0; std::string path; };   // group: its 4 characters ("weap")
 
 // A built map's tag array (Custom Edition, MCC, or an Xbox map, compressed or not): every tag's group, full ID and path,
-// and the scenario's path. False if it can't be read.
+// and the scenario's path. The scenario (the tag the header names) is always "scnr", whatever its entry says (a
+// protected map's can be scrambled). False if it can't be read.
 bool read_tags(const std::filesystem::path &map, std::vector<TagEntry> &tags, std::string &scenario);
 
 // Tags sharing a group and path in one map (MCC maps have them: CE Digsite's several "weapons\sniper rifle\sniper
