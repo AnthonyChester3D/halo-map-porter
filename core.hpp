@@ -158,6 +158,10 @@ struct Config {
     // Only measure the level's shaders (no build): Result::shaders is the file for the level shaders window.
     bool level_shaders_only = false;
     bool extras_only = false;
+    // The level's clusters made fewer (H1U's DeathTrap test, portals::merge_clusters): 0 as made, 1 neighbours with
+    // the same sky, fog, sound and weather made one, 2 one cluster. Its leaves' clusters and portals then differ from
+    // the PC map's, which the pair check allows (nothing about clusters crosses the network).
+    int xbox_merge_clusters = 0;
     bool xbox_chunks_only = false;   // (Perfect Conversion with the portals option on: only the subclusters made smaller)   // (with level_shaders_only: the showcase and bot file made too, for write_extras)
     // Xbox: convert (or build) only as far as the LODs window: the tags prepared, the models' levels of detail made,
     // the window's file and "Update the map"'s written (Result::lods, Result::update), but no map built. The window's

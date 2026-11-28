@@ -2654,6 +2654,17 @@ From 1.214:
     sound plays in the player's head wherever it was made, so on CMT
     Dissolusion every SMG anywhere was heard as your own. First-person
     animations' sounds stay stereo (only their player hears them).
+From 1.215 (a test for Halo 1 Unlimited, not in the window yet):
+  - Config::xbox_merge_clusters (the Linux test driver's XMERGE=1 or 2):
+    a level's clusters made fewer. 1: neighbouring clusters with the same
+    sky, fog, background sound, sound environment and weather made one
+    (every area sounds as it did); 2: the whole level one cluster, no
+    portals. The portals left are the level's own; each new cluster sees
+    what any of its old ones saw. Geometry, collision and lightmaps don't
+    change. The pair check then doesn't compare the leaves' clusters,
+    the clusters or their portals. Made for DeathTrap: 23 clusters and
+    99 portals (55 of them on its outdoor cluster), which every moving
+    object walks to find the clusters its sphere touches.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

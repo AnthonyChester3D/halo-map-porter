@@ -11,6 +11,9 @@
 #include <regex>
 
 namespace pairs {
+
+static bool g_cluster_changes = false;   // (allow_cluster_changes)
+void allow_cluster_changes(bool on) { g_cluster_changes = on; }
 namespace {
 namespace fs = std::filesystem;
 
@@ -252,6 +255,9 @@ std::string check_for(const std::string &g, const std::string &k, bool &note) {
                                      "leaves", "leaf_surfaces", "nodes", "pathfinding_surfaces", "pathfinding_edges",
                                      "markers", "world_bounds_x", "world_bounds_y", "world_bounds_z",
                                      "vehicle_floor", "vehicle_ceiling"};
+        if (g_cluster_changes && (k == "clusters.size" || under(k, "clusters[].portals") || under(k, "cluster_portals") ||
+                                  k == "leaves[].cluster"))
+            return "";
         for (auto p : keep)
             if (under(k, p)) return "collision";
         if (k == "clusters.size" || under(k, "clusters[].portals")) return "collision";

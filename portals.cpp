@@ -2688,6 +2688,157 @@ Result add_portals(const fs::path &file, const Options &options) {
     return r;
 }
 
+Result merge_clusters(const fs::path &file, int mode) {
+    using tagfile::TagNode;
+    Result r;
+    tagfile::EditTag et;
+    if (!et.load(file)) { r.why = "couldn't be read"; return r; }
+    TagNode &root = et.root();
+    std::vector<TagNode> *clusters = tagfile::block(root, "clusters"), *cportals = tagfile::block(root, "cluster portals"),
+                         *leaves = tagfile::block(root, "leaves"), *markers = tagfile::block(root, "lens flare markers");
+    std::string *cd = tagfile::data(root, "cluster data"), *sd = tagfile::data(root, "sound pas data");
+    if (!clusters || !cportals || !leaves || !markers || !cd || !sd) { r.why = "couldn't be read"; return r; }
+    const int on = (int)clusters->size();
+    r.clusters_before = on;
+    r.portals_before = (int)cportals->size();
+    if (on < 2) { r.why = "has one cluster"; return r; }
+    // Which old clusters become one (union-find; the lowest old index is each new cluster's settings).
+    std::vector<int> par((size_t)on);
+    for (int i = 0; i < on; i++) par[(size_t)i] = i;
+    std::function<int(int)> find = [&](int x) { return par[(size_t)x] == x ? x : par[(size_t)x] = find(par[(size_t)x]); };
+    auto unite = [&](int a, int b) {
+        a = find(a), b = find(b);
+        if (a != b) par[(size_t)std::max(a, b)] = std::min(a, b);
+    };
+    auto same = [&](int a, int b) {
+        for (const char *f : {"sky", "fog", "background sound", "sound environment", "weather"})
+            if (tagfile::get_num((*clusters)[(size_t)a], f) != tagfile::get_num((*clusters)[(size_t)b], f)) return false;
+        return true;
+    };
+    for (auto &p : *cportals) {
+        int a = (int)tagfile::get_num(p, "front cluster"), b = (int)tagfile::get_num(p, "back cluster");
+        if (a < 0 || b < 0 || a >= on || b >= on) continue;
+        if (mode == 2 || same(a, b)) unite(a, b);
+    }
+    if (mode == 2)
+        for (int i = 1; i < on; i++) unite(0, i);   // (one not reached by a portal too)
+    std::vector<int> to((size_t)on, -1), rep;
+    for (int i = 0; i < on; i++)
+        if (find(i) == i) { to[(size_t)i] = (int)rep.size(); rep.push_back(i); }
+    for (int i = 0; i < on; i++) to[(size_t)i] = to[(size_t)find(i)];
+    const int nc = (int)rep.size();
+    if (nc == on) { r.why = "has no neighbouring clusters alike"; return r; }
+    // The portals left: the level's own between two new clusters.
+    std::vector<TagNode> new_portals;
+    std::vector<int> pf, pb;
+    std::vector<V3> pc;
+    for (auto &p : *cportals) {
+        int a = (int)tagfile::get_num(p, "front cluster"), b = (int)tagfile::get_num(p, "back cluster");
+        if (a < 0 || b < 0 || a >= on || b >= on || to[(size_t)a] == to[(size_t)b]) continue;
+        TagNode x = p;
+        tagfile::set_num(x, "front cluster", to[(size_t)a]);
+        tagfile::set_num(x, "back cluster", to[(size_t)b]);
+        pf.push_back(to[(size_t)a]);
+        pb.push_back(to[(size_t)b]);
+        pc.push_back({tagfile::get_num(p, "centroid", 0), tagfile::get_num(p, "centroid", 1), tagfile::get_num(p, "centroid", 2)});
+        new_portals.push_back(std::move(x));
+    }
+    // Lens flare markers: each cluster's are one run.
+    std::vector<int> marker_cluster(markers->size(), 0);
+    for (int c = 0; c < on; c++) {
+        long long first = (long long)tagfile::get_num((*clusters)[(size_t)c], "first lens flare marker index"),
+                  count = (long long)tagfile::get_num((*clusters)[(size_t)c], "lens flare marker count");
+        for (long long k = first; k < first + count && k >= 0 && k < (long long)markers->size(); k++) marker_cluster[(size_t)k] = to[(size_t)c];
+    }
+    std::vector<size_t> order(markers->size());
+    for (size_t i = 0; i < order.size(); i++) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return marker_cluster[x] < marker_cluster[y]; });
+    std::vector<TagNode> new_markers;
+    for (size_t i : order) new_markers.push_back((*markers)[i]);
+    // The clusters: each its first old one's settings, with all of its old ones' subclusters, surfaces, mirrors and
+    // predicted resources, and the portals left that touch it.
+    const std::vector<TagNode> old = *clusters;
+    std::vector<TagNode> out;
+    for (int c = 0; c < nc; c++) {
+        TagNode cn = old[(size_t)rep[(size_t)c]];
+        for (const char *blk : {"subclusters", "surface indices", "mirrors", "predicted resources"}) {
+            std::vector<TagNode> *dst = tagfile::block(cn, blk);
+            if (!dst) continue;
+            dst->clear();
+            for (int o = 0; o < on; o++)
+                if (to[(size_t)o] == c)
+                    if (const std::vector<TagNode> *src = tagfile::block(const_cast<TagNode &>(old[(size_t)o]), blk))
+                        dst->insert(dst->end(), src->begin(), src->end());
+        }
+        std::vector<TagNode> *cpi = tagfile::block(cn, "portals");
+        int pisid = tagfile::block_struct(cn, "portals");
+        if (!cpi) { r.why = "couldn't be read"; return r; }
+        cpi->clear();
+        for (size_t k = 0; k < pf.size(); k++)
+            if (pf[k] == c || pb[k] == c) {
+                TagNode x = tagfile::new_node(pisid);
+                tagfile::set_num(x, "portal", (double)k);
+                cpi->push_back(std::move(x));
+            }
+        int first = -1, count = 0;
+        for (size_t i = 0; i < order.size(); i++)
+            if (marker_cluster[order[i]] == c) { if (first < 0) first = (int)i; count++; }
+        tagfile::set_num(cn, "first lens flare marker index", first < 0 ? 0 : first);
+        tagfile::set_num(cn, "lens flare marker count", count);
+        out.push_back(std::move(cn));
+    }
+    // Leaves; visibility (a new cluster sees what any of its old ones saw); sound: how far apart two clusters are
+    // through the portals (a byte a pair: 1/127 of 256 units a step; 0xFF unreachable).
+    for (auto &l : *leaves) {
+        int c = (int)tagfile::get_num(l, "cluster");
+        if (c >= 0 && c < on) tagfile::set_num(l, "cluster", to[(size_t)c]);
+    }
+    const size_t orow = ((size_t)on + 31) / 32 * 4, row = ((size_t)nc + 31) / 32 * 4;
+    std::string pvs((size_t)nc * row, '\0');
+    for (int a = 0; a < on; a++)
+        for (int c = 0; c < on; c++) {
+            bool sees = cd->size() < (size_t)on * orow || ((unsigned char)(*cd)[(size_t)a * orow + (size_t)c / 8] >> (c % 8) & 1);
+            int na = to[(size_t)a], ncl = to[(size_t)c];
+            if (sees || na == ncl) pvs[(size_t)na * row + (size_t)ncl / 8] |= (char)(1 << (ncl % 8));
+        }
+    std::vector<std::vector<int>> of((size_t)nc);
+    for (size_t k = 0; k < pf.size(); k++) { of[(size_t)pf[k]].push_back((int)k); of[(size_t)pb[k]].push_back((int)k); }
+    std::string pas((size_t)nc * (nc - 1) / 2, '\0');
+    for (int a = 0; a < nc; a++) {
+        std::vector<double> d(pf.size(), 1e30);
+        std::vector<std::pair<double, int>> heap;
+        for (int k : of[(size_t)a]) { d[(size_t)k] = 0; heap.push_back({0.0, k}); }
+        std::make_heap(heap.begin(), heap.end(), std::greater<>());
+        while (!heap.empty()) {
+            std::pop_heap(heap.begin(), heap.end(), std::greater<>());
+            auto [dd, k] = heap.back();
+            heap.pop_back();
+            if (dd > d[(size_t)k]) continue;
+            for (int c2 : {pf[(size_t)k], pb[(size_t)k]})
+                for (int j : of[(size_t)c2]) {
+                    double nd = dd + len(pc[(size_t)k] - pc[(size_t)j]);
+                    if (nd < d[(size_t)j]) { d[(size_t)j] = nd; heap.push_back({nd, j}); std::push_heap(heap.begin(), heap.end(), std::greater<>()); }
+                }
+        }
+        for (int c = a + 1; c < nc; c++) {
+            double best = 1e30;
+            for (int k : of[(size_t)c]) best = std::min(best, d[(size_t)k]);
+            unsigned char e = best >= 1e29 ? 0xFF : (unsigned char)std::min(127.0, std::round(best * 127.0 / 256.0));
+            pas[(size_t)a * (nc - 1) - (size_t)a * (a + 1) / 2 + (size_t)c - 1] = (char)e;
+        }
+    }
+    *cd = pvs;
+    *sd = pas;
+    *clusters = std::move(out);
+    *cportals = std::move(new_portals);
+    *markers = std::move(new_markers);
+    if (!et.save(file)) { r.why = "couldn't be saved"; return r; }
+    r.changed = true;
+    r.clusters_after = nc;
+    r.portals_after = (int)pf.size();
+    return r;
+}
+
 WaterResult water_volumes(const fs::path &bsp_file, const fs::path &scenario,
                           const std::function<bool(const std::string &)> &is_water, bool write) {
     WaterResult res;

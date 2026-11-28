@@ -38,6 +38,9 @@ bool gameplay_group(const std::string &ext);
 bool look_or_sound_group(const std::string &ext);
 
 // `ce_dir` and `xbox_dir`: the folders the two maps were extracted to.
+// The level's clusters made fewer on purpose (Config::xbox_merge_clusters): its leaves' clusters, its clusters and
+// portals aren't compared (noted under the allowed differences instead).
+void allow_cluster_changes(bool on);
 Result check(const std::string &ce_dir, const std::string &xbox_dir);
 
 // A readable report: a summary per check, then each difference (at most `per_tag` lines for one tag).

@@ -209,6 +209,14 @@ std::vector<std::vector<char>> occlusion(const std::filesystem::path &bsp, const
 // the culling); the sound data is each pair's distance through the portals.
 Result add_portals(const std::filesystem::path &bsp, const Options &options = Options());
 
+// Fewer clusters for a level cut into more than it needs (H1U's DeathTrap test): every object that moves finds the
+// clusters its sphere touches by walking their portals (structure_clusters_in_sphere), so fewer portals walk less.
+// `mode` 1: neighbouring clusters with the same settings (sky, fog, background sound, sound environment, weather)
+// made one, so every area sounds as it did; 2: the whole level one cluster (no portals: its areas' sound and weather
+// those of its first cluster). The portals left are the level's own, as they were; each new cluster's visibility is
+// what any of its old ones saw. The level's geometry, collision and lightmaps don't change.
+Result merge_clusters(const std::filesystem::path &bsp, int mode);
+
 // Water without a fog plane: the clusters inside the scenario's trigger volumes named "water..." ("water_river")
 // are made underwater as a whole (each cluster's fog: a water fog region, no plane), as the engine
 // (scenario_location_underwater) tests it: so a river between two lakes at different heights can be water, which a

@@ -207,6 +207,7 @@ int main(int argc, char **argv) {
         }
     }
     if (getenv("XREPLAN")) cfg.xbox_replan_portals = true;
+    if (getenv("XMERGE")) cfg.xbox_merge_clusters = atoi(getenv("XMERGE"));       // 1 same-settings neighbours, 2 one cluster
     if (const char *x = getenv("XFOG")) {   // 0 automatic, 1 as made, 2[:scale] opaque at scale x its distance,
         cfg.xbox_fog = atoi(x);              // 3:units[:start] opaque at units (starting at start)
         if (const char *c = strchr(x, ':')) {

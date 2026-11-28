@@ -9691,7 +9691,7 @@ void xbox_portals(Job &job) {
     // (a Perfect Conversion: only the subclusters made smaller, which only the drawing reads; its clusters, portals and
     // leaves are what the PC map's, as the game's visibility wakes objects and AI by them)
     const bool chunks_only = !job.cfg.xbox_add_portals && job.cfg.xbox_chunks_only;
-    if ((!job.cfg.xbox_add_portals && !chunks_only) || job.analysis) return;
+    if ((!job.cfg.xbox_add_portals && !chunks_only && !job.cfg.xbox_merge_clusters) || job.analysis) return;
     std::string scen = job.scenario + ".scenario";
     fs::path sdir = job.owner(scen);
     tagfile::Tag stag;
@@ -9756,6 +9756,39 @@ void xbox_portals(Job &job) {
         po.replan = job.cfg.xbox_replan_portals;
         po.cameras = cameras;
         po.flying = flying;
+        // Fewer clusters (Config::xbox_merge_clusters): every moving object walks the portals of the clusters its sphere
+        // touches whenever it moves.
+        if (job.cfg.xbox_merge_clusters && own_clusters > 1) {
+            portals::Result mr = portals::merge_clusters(file, job.cfg.xbox_merge_clusters);
+            if (mr.changed) {
+                job.portal_backups.push_back({file, before});
+                portals::Drawn d0, d1;
+                tagfile::Tag orig;
+                const fs::path tmp = file.parent_path() / (file.stem().u8string() + "_merge_before" + file.extension().u8string());
+                std::string dr;
+                {
+                    std::ofstream(tmp, std::ios::binary) << before;
+                    if (portals::estimate(tmp, portals::Arrangement::Own, nullptr, nullptr, d0, po.area) &&
+                        portals::estimate(file, portals::Arrangement::Own, nullptr, nullptr, d1, po.area))
+                        dr = ": about " + thousands((long long)d1.mean) + " of its triangles drawn in an average view (was " +
+                             thousands((long long)d0.mean) + "), " + thousands((long long)d1.high) + " in a busy one (was " +
+                             thousands((long long)d0.high) + ")";
+                    std::error_code ec;
+                    fs::remove(tmp, ec);
+                }
+                job.note("[clusters] the level" + name + "'s " + std::to_string(mr.clusters_before) + " clusters and " +
+                         std::to_string(mr.portals_before) + " portals made " + std::to_string(mr.clusters_after) + " and " +
+                         std::to_string(mr.portals_after) +
+                         (job.cfg.xbox_merge_clusters == 2 ? " (one cluster: its areas' sound and weather the first's)"
+                                                           : " (neighbours with the same sky, fog, sound and weather made one)") +
+                         ", so a moving object walks fewer portals to find the clusters it touches" + dr);
+                before.clear();
+                std::ifstream f(file, std::ios::binary);
+                before.assign(std::istreambuf_iterator<char>(f), {});
+            } else {
+                job.note("[clusters] the level" + name + "'s clusters left as they are: it " + mr.why);
+            }
+        }
         if (!chunks_only) {
         portals::Result pr = portals::add_portals(file, po);
         auto drawn = [&](const portals::Result &x) {
@@ -20790,6 +20823,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
             }
         }
     }
+    pairs::allow_cluster_changes(job.cfg.xbox_merge_clusters != 0);
     pairs::Result pr = pairs::check(u8(job.original), u8(xdir));
     fs::path reports = cfg.cache_dir / "reports";
     fs::create_directories(reports, ec);
