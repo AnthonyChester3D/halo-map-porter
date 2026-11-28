@@ -352,7 +352,7 @@ Game detect_game(const fs::path &map, std::string *scenario_name) {
 
 static std::vector<std::string> unwrap(const std::string &text) {
     static const std::regex starts(
-        R"(^(FATAL ERROR|ERROR|WARNING|Script compilation error|\.\.\.in |Failed to |Reading |Extracted |Built |tag data|Error))");
+        R"(^(FATAL ERROR|ERROR|WARNING|Script compilation error|\.\.\.in |Failed to |Reading |Extracted |Built |tag data|Error|Cannot ))");
     std::vector<std::string> out;
     std::istringstream ss(text);
     std::string line;

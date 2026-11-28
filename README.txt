@@ -2635,6 +2635,11 @@ From 1.211:
     a level's thing renamed because a script global has its name, and
     an empty model (no nodes) taken off an object, its animation graph
     with it. ig-poc_path and IG-WYS_Beta converted but didn't link.
+From 1.212:
+  - Asylum's 3D texture fix runs now: the build's output had joined that
+    bare error onto the warning line above it, so 1.211 still didn't see
+    it. (Tried on Asylum's texture: 256x256x32 now 32x32x32, 9.6 MB of
+    pixels now 150 KB.)
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
