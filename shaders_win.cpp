@@ -36,7 +36,7 @@ enum {
     IDC_SHOWCASE, IDC_SC_LIST, IDC_SC_PLAY, IDC_SC_PLAYSHOT, IDC_SC_STOP, IDC_SC_NEW, IDC_SC_ADD, IDC_SC_UNDO, IDC_SC_SECS_LBL,
     IDC_SC_SECS, IDC_SC_LOOK, IDC_SC_DELETE, IDC_SC_UP, IDC_SC_DOWN, IDC_SC_REMAKE, IDC_SC_NAME_LBL, IDC_SC_NAME,
     IDC_SC_KEYS_LBL, IDC_SC_KPREV, IDC_SC_KEY, IDC_SC_KNEXT, IDC_SC_KGO, IDC_SC_KMOVE, IDC_SC_ORBIT_LBL, IDC_SC_ORAD_LBL,
-    IDC_SC_ORAD, IDC_SC_OHGT_LBL, IDC_SC_OHGT, IDC_SC_OAR_LBL, IDC_SC_OAR, IDC_SC_ORBIT, IDC_SC_SAVE, IDC_SC_PACE, IDC_SC_HINT,
+    IDC_SC_ORAD, IDC_SC_OHGT_LBL, IDC_SC_OHGT, IDC_SC_OAR_LBL, IDC_SC_OAR, IDC_SC_ORBIT, IDC_SC_SAVE, IDC_SC_PACE, IDC_SC_AUDIT, IDC_SC_QC, IDC_SC_QCPASS, IDC_SC_QCFIX, IDC_SC_QCNOTE, IDC_SC_HINT,
     IDC_FOG_START, IDC_FOG_TO, IDC_OBJECTS, IDC_SHOWSKY,
     IDC_BOTS, IDC_BOTS_TEXT, IDC_BOTS_LIST, IDC_BOTS_DEL, IDC_BOTS_CLEAR, IDC_BOTS_NEXT, IDC_BOTS_THROUGH, IDC_BOTS_GOOD,
     IDC_BOTS_HIDE, IDC_LAD_LBL, IDC_LAD_LIST, IDC_LAD_ADD, IDC_LAD_FOOT, IDC_LAD_TOP, IDC_LAD_TURN, IDC_LAD_DEL,
@@ -62,6 +62,7 @@ struct State {
     Measure measure;
     Picks picks;
     SaveShowcase save_showcase;
+    bool showcase_only = false;   // (edit's: opened for the showcase)
     std::shared_ptr<Data> data;
     std::vector<int> row_shader;   // list row -> shader
     int selected = -1;             // shader
@@ -174,6 +175,36 @@ std::wstring pct(double v) {
 }
 
 // Measurements on disk: <hash of key>.lsh with the key itself in <hash>.key next to it.
+std::string shots_fingerprint(const std::string &text) {
+    showcase::Showcase sc;
+    std::string t = text;
+    if (showcase::read(text, sc)) t = showcase::write(sc, "", "");   // (the shots, not the header's map name)
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : t) { h ^= c; h *= 1099511628211ull; }
+    char hex[24];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    return hex;
+}
+// Any earlier measurement of the map a key names (its path, before the first '|'): the newest (showcase_only).
+fs::path any_cached_locked(const std::string &key) {
+    if (g_disk.empty()) return {};
+    const std::string prefix = key.substr(0, key.find('|') + 1);
+    fs::path best;
+    fs::file_time_type when{};
+    std::error_code ec;
+    for (auto &e : fs::directory_iterator(g_disk, ec)) {
+        if (e.path().extension() != ".key") continue;
+        std::ifstream f(e.path(), std::ios::binary);
+        std::string k((std::istreambuf_iterator<char>(f)), {});
+        if (k.compare(0, prefix.size(), prefix) != 0) continue;
+        fs::path lsh = e.path();
+        lsh.replace_extension(".lsh");
+        std::error_code e2;
+        auto t = fs::last_write_time(lsh, e2);
+        if (!e2 && (best.empty() || t > when)) { best = lsh; when = t; }
+    }
+    return best;
+}
 fs::path disk_name(const std::string &key) {
     uint64_t h = 1469598103934665603ull;
     for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
@@ -445,11 +476,27 @@ void sc_select(int row, bool move_camera) {
     if (have && move_camera && !St->playing) camera_to(showcase::at(*shot, 0));
     render(false);
 }
+// The QC: the audit's findings (showcase::audit) and whether the shots as they are now passed.
+std::string sc_text() { return showcase::write(St->sc, "", ""); }
+void sc_qc_show() {
+    if (!St->data) return;
+    std::wstring a;
+    for (auto &l : showcase::audit(St->data->p, St->sc)) a += L"\u2022 " + W(l) + L"\r\n";
+    if (a.empty()) a = L"The audit found nothing dull or odd: still watch it play through.";
+    SetWindowTextW(item(IDC_SC_AUDIT), a.c_str());
+    const bool same = St->picks.showcase_qc_shots == shots_fingerprint(sc_text());
+    std::wstring q = St->picks.showcase_qc.empty() ? L"QC: not checked yet."
+                     : !same ? L"QC: the shots changed since your last call: check them again."
+                     : St->picks.showcase_qc == "pass" ? L"QC: passed."
+                     : L"QC: needs fixing" + (St->picks.showcase_qc_note.empty() ? std::wstring(L".") : L": " + W(St->picks.showcase_qc_note));
+    SetWindowTextW(item(IDC_SC_QC), q.c_str());
+}
 // A change made here: the shots are this map's own from now on.
 void sc_changed() {
     St->sc_custom = true;
     sc_fill();
     sc_status();
+    sc_qc_show();
 }
 void sc_prepare() {
     if (St->sc_ready || !St->data) return;
@@ -530,6 +577,8 @@ void set_sc_mode(bool on) {
         sc_status();
         sc_select(St->sc_sel, true);
         EnableWindow(item(IDC_SC_STOP), FALSE);
+        SetWindowTextW(item(IDC_SC_QCNOTE), W(St->picks.showcase_qc_note).c_str());
+        sc_qc_show();
     } else {
         SetWindowTextW(item(IDC_STATUS), g_status_text.c_str());
         fog_cut_status();
@@ -1819,17 +1868,14 @@ void create_controls() {
     add(L"EDIT", L"", ES_RIGHT | ES_AUTOHSCROLL | WS_TABSTOP, 308, 513, 50, 22, IDC_SC_OAR, WS_EX_CLIENTEDGE);
     for (int id : {IDC_SC_ORAD, IDC_SC_OHGT, IDC_SC_OAR}) SendMessageW(item(id), EM_SETLIMITTEXT, 6, 0);
     add(L"BUTTON", L"New orbit here", BS_PUSHBUTTON | WS_TABSTOP, 444, 511, 116, 26, IDC_SC_ORBIT);
-    add(L"STATIC",
-        L"These shots play in order in Halo 1 Unlimited's showcase screensaver. New shot here starts one where the picture "
-        L"is; fly on and click Add key here at each next spot. The camera goes along them at an even speed, over the shot's "
-        L"Seconds (more seconds: slower); Slow in or out starts it from still or brings it to rest. The "
-        L"arrows pick a key (or double-click a yellow one in the picture): Go to it, then fly somewhere and Move it here, or "
-        L"Add key here to put a new one after it. New orbit here circles what's in the middle of the picture, passing where "
-        L"you are halfway through: radius units across from it, height above it, turning that many degrees (negative: the "
-        L"other way). Tick the box while aiming at something to keep it in view. Cyan: the shot's path; orange: the picked "
-        L"key. Grey: boxes the camera keeps clear of. Changed shots are this map's own: each Xbox conversion puts them in the "
-        L"map folder's showcase.txt, and Save to map folder writes it now, without converting.",
-        0, 12, 552, 548, 160, IDC_SC_HINT);
+    add(L"STATIC", L"", 0, 12, 548, 548, 100, IDC_SC_AUDIT);
+    add(L"STATIC", L"", SS_NOTIFY, 12, 656, 548, 20, IDC_SC_QC);
+    add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 12, 680, 302, 24, IDC_SC_QCNOTE, WS_EX_CLIENTEDGE);
+    SendMessageW(item(IDC_SC_QCNOTE), EM_SETCUEBANNER, TRUE, (LPARAM)L"What needs fixing (for Needs fixing)");
+    SendMessageW(item(IDC_SC_QCNOTE), EM_SETLIMITTEXT, 200, 0);
+    add(L"BUTTON", L"QC: Pass", BS_PUSHBUTTON | WS_TABSTOP, 320, 679, 110, 26, IDC_SC_QCPASS);
+    add(L"BUTTON", L"Needs fixing", BS_PUSHBUTTON | WS_TABSTOP, 436, 679, 124, 26, IDC_SC_QCFIX);
+    add(L"STATIC", L"Hover the buttons and the shot list for how they work.", 0, 12, 708, 548, 16, IDC_SC_HINT);
     for (int id = IDC_SC_LIST; id <= IDC_SC_HINT; id++) ShowWindow(item(id), SW_HIDE);
     // The bots' waypoints: in place of the list too (hidden until "Bot waypoints...").
     add(L"STATIC", L"", 0, 12, 68, 548, 150, IDC_BOTS_TEXT);
@@ -1982,6 +2028,18 @@ void create_controls() {
                      L"keys, not even speed).");
     tip(IDC_SC_UNDO, L"Removes the picked key (or press Delete or Backspace in the picture). Without the first, the shot starts at the next one; without the last, it ends at "
                      L"the one before.");
+    tip(IDC_SC_LIST, L"These shots play in order in Halo 1 Unlimited's showcase screensaver. New shot here starts one where the picture "
+        L"is; fly on and click Add key here at each next spot. The camera goes along them at an even speed, over the shot's "
+        L"Seconds (more seconds: slower); Slow in or out starts it from still or brings it to rest. The "
+        L"arrows pick a key (or double-click a yellow one in the picture): Go to it, then fly somewhere and Move it here, or "
+        L"Add key here to put a new one after it. New orbit here circles what's in the middle of the picture, passing where "
+        L"you are halfway through: radius units across from it, height above it, turning that many degrees (negative: the "
+        L"other way). Tick the box while aiming at something to keep it in view. Cyan: the shot's path; orange: the picked "
+        L"key. Grey: boxes the camera keeps clear of. Changed shots are this map's own: each Xbox conversion puts them in the "
+        L"map folder's showcase.txt, and Save to map folder writes it now, without converting.");
+    tip(IDC_SC_QCPASS, L"You watched the flythrough and it's good: varied, calm, no flying through vehicles, the level's "
+                       L"best scenery shown. Kept with the map; a change to the shots afterwards clears it.");
+    tip(IDC_SC_QCFIX, L"The flythrough needs work before the map goes out (say why in the box beside it). Kept with the map.");
     tip(IDC_SC_SAVE, L"Writes these shots into the map folder's showcase.txt now (beside the converted map and its info.txt, "
                      L"where Halo 1 Unlimited reads them), without converting the map again. They're kept for the next "
                      L"conversion too.");
@@ -2100,7 +2158,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!wp || !load_file(n->file)) {
             SetWindowTextW(item(IDC_STATUS), (L"The level couldn't be measured: " + W(n->text.empty() ? "its file couldn't be read." : n->text)).c_str());
             statuslamp::set(St->lamp, statuslamp::kFailed);
-        } else statuslamp::set(St->lamp, statuslamp::kDone);
+        } else {
+            statuslamp::set(St->lamp, statuslamp::kDone);
+            if (St->showcase_only && !St->sc_mode) set_sc_mode(true);
+        }
         return 0;
     }
     case WM_NOTIFY: {
@@ -2653,6 +2714,16 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             sc_status();
             sc_select(St->sc_sel, true);
             return 0;
+        case IDC_SC_QCPASS: case IDC_SC_QCFIX: {
+            if (!St->sc_ready) return 0;
+            St->picks.showcase_qc = id == IDC_SC_QCPASS ? "pass" : "fix";
+            St->picks.showcase_qc_shots = shots_fingerprint(sc_text());
+            wchar_t note[256] = {};
+            GetWindowTextW(item(IDC_SC_QCNOTE), note, 256);
+            St->picks.showcase_qc_note = id == IDC_SC_QCFIX ? U(note) : std::string();
+            sc_qc_show();
+            return 0;
+        }
         case IDC_SC_SAVE: {   // (showcase.txt written now: Picks::showcase as OK leaves it, and the map folder's file)
             if (!St->sc_ready || !St->data || !St->save_showcase) return 0;
             sc_stop();
@@ -2700,7 +2771,7 @@ void remember(const std::string &key, const fs::path &file) {
 }
 
 bool edit(HWND owner, const std::wstring &title, const std::string &key, Measure measure, Picks &picks,
-          SaveShowcase save_showcase) {
+          SaveShowcase save_showcase, bool showcase_only) {
     static bool registered = false;
     HINSTANCE inst = GetModuleHandleW(nullptr);
     if (!registered) {
@@ -2737,6 +2808,7 @@ bool edit(HWND owner, const std::wstring &title, const std::string &key, Measure
     st.measure = std::move(measure);
     st.picks = picks;
     st.save_showcase = std::move(save_showcase);
+    st.showcase_only = showcase_only;
 
     RECT r{0, 0, S(1180), S(764)};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
@@ -2761,8 +2833,10 @@ bool edit(HWND owner, const std::wstring &title, const std::string &key, Measure
         {
             std::lock_guard<std::mutex> g(g_lock);
             cached = cached_locked(key);
+            if (cached.empty() && showcase_only) cached = any_cached_locked(key);
         }
         if (cached.empty() || !load_file(cached)) start_measure();
+        else if (showcase_only) set_sc_mode(true);
     }
     EnableWindow(owner, FALSE);
     ShowWindow(st.wnd, SW_SHOW);

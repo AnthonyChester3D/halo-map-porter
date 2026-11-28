@@ -2674,6 +2674,17 @@ From 1.216:
     showcase.txt); the folder goes when that empties it. The Xbox's
     learned bot paths (bots_learned.txt) move to the new folder. A
     linked map's old PC copy goes too when the new one isn't linked.
+From 1.217:
+  - "Showcase..." on the Xbox tab: the Level window straight at the
+    showcase flythrough, on any earlier measurement of the map (its
+    level's shape is all the shots need), measured only when there's
+    none. Its audit lists what makes a flythrough dull or odd: shots that
+    spin fast or turn round and round, shots over 20 seconds, the same
+    shot of the same thing twice, one subject in three or more shots,
+    two shots showing the same place, the camera flying through a
+    vehicle's spawn, and how much of the level's scenery any shot shows.
+    "QC: Pass" / "Needs fixing" (with a note) are kept with the map; a
+    change to the shots afterwards clears the call.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

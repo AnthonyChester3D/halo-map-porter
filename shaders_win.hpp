@@ -39,6 +39,9 @@ struct Picks {
     // The map's own showcase flythrough (showcase.txt's text, showcase.hpp), made in the window; empty: the
     // conversion makes one from the level (Config::xbox_showcase_text).
     std::string showcase;
+    // Its QC (the showcase's Pass / Needs fixing): "pass" or "fix" ("" not checked), with the shots it was given for
+    // (showcase_qc_shots: a fingerprint of them; a change after clears the pass), and why it needs fixing.
+    std::string showcase_qc, showcase_qc_shots, showcase_qc_note;
     // Waypoints for Halo 1 Unlimited's bots placed here (each where an item spawn point that spawns nothing goes:
     // Config::xbox_bot_waypoints), and whether conversions add their own (Config::xbox_bot_nodes: the window plans as
     // a conversion would; not kept with the picks).
@@ -64,8 +67,12 @@ using SaveShowcase = std::function<std::string(const std::string &text, bool own
 
 // Modal. `key` identifies the map and what changes its level (a measurement is reused while it's the same).
 // Returns true on OK with `picks` updated.
+// `showcase_only`: opened for the showcase flythrough (its QC): straight to its shots, on any earlier measurement of
+// this map (the level's shape is all they need), measured only when there's none.
 bool edit(HWND owner, const std::wstring &title, const std::string &key, Measure measure, Picks &picks,
-          SaveShowcase save_showcase = nullptr);
+          SaveShowcase save_showcase = nullptr, bool showcase_only = false);
+// The fingerprint of a flythrough's shots (Picks::showcase_qc_shots).
+std::string shots_fingerprint(const std::string &showcase_text);
 
 // Where measurements are kept between runs of the app.
 void set_cache_folder(const std::filesystem::path &dir);

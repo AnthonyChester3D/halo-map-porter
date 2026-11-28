@@ -90,7 +90,7 @@ enum {
     ID_X_PORTALS,
     ID_X_BOTS, ID_X_STOCK_SHARED, ID_X_MONO_FIRE,
     // the level shaders window
-    ID_X_SHADERS,
+    ID_X_SHADERS, ID_X_SHOWCASE,
     ID_X_LODS,
     // portals: a choice of three (was a tick box)
     ID_X_PORTALS_LBL,
@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.216"
+#define HMP_VERSION L"1.217"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -1647,6 +1647,9 @@ static shadersui::Picks load_shader_picks(const fs::path &input) {
         else if (k == "sky") picks.sky = atoi(v.c_str()) ? 1 : 0;
         else if (k == "effects") picks.effects = std::clamp(atoi(v.c_str()), 0, 2);
         else if (k == "lights") picks.lights = std::clamp(atoi(v.c_str()), 0, 2);
+        else if (k == "scqc") picks.showcase_qc = v;
+        else if (k == "scqcshots") picks.showcase_qc_shots = v;
+        else if (k == "scqcnote") picks.showcase_qc_note = v;
         // (an older "scenery" line, a distance, is left out: it popped big things in and out of view)
     }
     // (the map's own showcase flythrough: a file of its own beside them, showcase.txt's text)
@@ -1720,7 +1723,8 @@ static void save_shader_picks(const fs::path &input, const shadersui::Picks &pic
     shadersui::Picks defaults;
     if (picks.mode == defaults.mode && picks.fog == defaults.fog && picks.tiny_px == defaults.tiny_px &&
         picks.weather == defaults.weather && picks.riders == defaults.riders && picks.props == defaults.props &&
-        picks.sky == defaults.sky && picks.effects == defaults.effects && picks.lights == defaults.lights) {   // (all as by default)
+        picks.sky == defaults.sky && picks.effects == defaults.effects && picks.lights == defaults.lights &&
+        picks.showcase_qc.empty()) {   // (all as by default)
         fs::remove(p, ec);
         return;
     }
@@ -1738,6 +1742,10 @@ static void save_shader_picks(const fs::path &input, const shadersui::Picks &pic
     f << "sky\t" << picks.sky << '\n';
     f << "effects\t" << picks.effects << '\n';
     f << "lights\t" << picks.lights << '\n';
+    if (!picks.showcase_qc.empty()) {
+        f << "scqc\t" << picks.showcase_qc << '\n' << "scqcshots\t" << picks.showcase_qc_shots << '\n';
+        if (!picks.showcase_qc_note.empty()) f << "scqcnote\t" << picks.showcase_qc_note << '\n';
+    }
 }
 static void apply_shader_picks(Config &cfg, const fs::path &input) {
     shadersui::Picks picks = load_shader_picks(input);
@@ -1847,7 +1855,7 @@ static void open_scripts() {
         append_log(L"Scripts: " + in.filename().wstring() + L" uses its own scripts again.");
 }
 
-static void open_shaders() {
+static void open_shaders(bool showcase_only = false) {
     fs::path in;
     Game game;
     if (!contents_input(in, game)) {
@@ -1866,12 +1874,13 @@ static void open_shaders() {
     shadersui::Picks picks = load_shader_picks(in);
     picks.bots_auto = cfg.xbox_bot_nodes;
     bool ok = shadersui::edit(
-        g_wnd, L"Level - " + in.filename().wstring(), key,
+        g_wnd, (showcase_only ? L"Showcase - " : L"Level - ") + in.filename().wstring(), key,
         [cfg, in, game](fs::path &file, std::string &error, const std::function<void(const std::string &)> &log) {
             return analyze_level_shaders(cfg, in, game, file, error, [log](const std::string &l) { log(l); });
         },
         picks,
-        [in, folder = xbox_map_folder()](const std::string &text, bool own) { return save_showcase_now(in, folder, text, own); });
+        [in, folder = xbox_map_folder()](const std::string &text, bool own) { return save_showcase_now(in, folder, text, own); },
+        showcase_only);
     if (ok) {
         save_shader_picks(in, picks);
         std::wstring refl = picks.mode == 0   ? L"the suggested reflections go"
@@ -5125,9 +5134,12 @@ static void create_controls() {
                {L"Keep every leaf card", L"25% fewer leaf cards", L"Half the leaf cards", L"75% fewer leaf cards"});
     y += 24;
     label(2, L"Portals:", 26, y - 2, 60, ID_X_PORTALS_LBL);
-    list_combo(2, 90, y - 2, 430, ID_X_PORTALS,
+    list_combo(2, 90, y - 2, 322, ID_X_PORTALS,
                {L"Leave every level's as they are", L"Add them to levels made without any, so walls hide what's behind",
                 L"Also divide up the rooms of levels that have them, when that draws less"});
+    SendMessageW(GetDlgItem(g_wnd, ID_X_PORTALS), CB_SETDROPPEDWIDTH, S(440), 0);
+    // (straight to the showcase flythrough and its QC: on any earlier measurement of the map, nothing else prepared)
+    button(2, L"Showcase...", 420, y - 4, 106, ID_X_SHOWCASE);
     button(2, L"Level...", 534, y - 4, 96, ID_X_SHADERS);
     button(2, L"LODs...", 638, y - 4, 96, ID_X_LODS);
     y += 26;
@@ -5407,6 +5419,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case ID_X_SHADERS:
             if (code == BN_CLICKED) open_shaders();
+            break;
+        case ID_X_SHOWCASE:
+            if (code == BN_CLICKED) open_shaders(true);
             break;
         case ID_X_SCRIPTS:
             if (code == BN_CLICKED) open_scripts();

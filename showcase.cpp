@@ -680,6 +680,161 @@ std::string trouble(const lshade::Preview &p, const Shot &s) {
     return "";
 }
 
+std::vector<std::string> audit(const lshade::Preview &p, const Showcase &sc) {
+    std::vector<std::string> out;
+    if (sc.shots.empty()) return out;
+    const double kPi = 3.14159265358979;
+    char b[300];
+    auto name = [&](size_t i) {
+        std::string l = sc.shots[i].label.empty() ? std::string("shot") : sc.shots[i].label;
+        return std::to_string(i + 1) + " (" + l + ")";
+    };
+    // Each shot sampled every quarter second.
+    std::vector<std::vector<View>> views(sc.shots.size());
+    for (size_t i = 0; i < sc.shots.size(); i++)
+        for (double t = 0; t <= sc.shots[i].seconds + 1e-9; t += 0.25) views[i].push_back(at(sc.shots[i], t));
+    // Spinning: faster than 120 degrees in any one second, or more than one and a half turns in all.
+    for (size_t i = 0; i < views.size(); i++) {
+        const auto &v = views[i];
+        std::vector<double> turn;   // (degrees each quarter second)
+        for (size_t k = 1; k < v.size(); k++) {
+            double d = std::fmod(v[k].yaw - v[k - 1].yaw + 540.0, 360.0) - 180.0;
+            turn.push_back(std::fabs(d));
+        }
+        double most = 0, all = 0;
+        for (size_t k = 0; k < turn.size(); k++) {
+            all += turn[k];
+            double sec = 0;
+            for (size_t j = k; j < turn.size() && j < k + 4; j++) sec += turn[j];
+            most = std::max(most, sec);
+        }
+        if (most > 120) {
+            snprintf(b, sizeof b, "Shot %s spins fast: %.0f degrees in one second (calm shots turn under 45).", name(i).c_str(), most);
+            out.push_back(b);
+        } else if (all > 540) {
+            snprintf(b, sizeof b, "Shot %s turns round %.1f times: long, dizzying.", name(i).c_str(), all / 360.0);
+            out.push_back(b);
+        }
+        if (sc.shots[i].seconds > 20) {
+            snprintf(b, sizeof b, "Shot %s lasts %.0f seconds: long for one shot (most are 8 to 14).", name(i).c_str(), sc.shots[i].seconds);
+            out.push_back(b);
+        }
+    }
+    // The same kind of shot over and over (a label's first word: orbit, route, glide...).
+    {
+        std::map<std::string, int> kinds;
+        for (auto &s : sc.shots) {
+            std::string k = s.label.substr(0, s.label.find_first_of(":( "));
+            for (auto &c : k) c = (char)tolower((unsigned char)c);
+            if (!k.empty()) kinds[k]++;
+        }
+        for (auto &[k, n] : kinds)
+            if (n >= 4 && n * 2 > (int)sc.shots.size()) {
+                snprintf(b, sizeof b, "%d of the %zu shots are \"%s\" shots: little variety.", n, sc.shots.size(), k.c_str());
+                out.push_back(b);
+            }
+    }
+    // The same shot twice (the same label), and one subject in many shots ("orbit: sniper rifle", "looking down on
+    // sniper rifle").
+    {
+        std::map<std::string, std::vector<size_t>> same, subject;
+        for (size_t i = 0; i < sc.shots.size(); i++) {
+            std::string l = sc.shots[i].label;
+            for (auto &c : l) c = (char)tolower((unsigned char)c);
+            if (l.empty()) continue;
+            size_t at_ = l.find(": ");
+            std::string sub = at_ != std::string::npos ? l.substr(at_ + 2) : "";
+            if (sub.empty() && (at_ = l.find(" on ")) != std::string::npos) sub = l.substr(at_ + 4);
+            if (!sub.empty() && sub != "the level") {   // (a shot of something: "glide", "sight line" are anywhere)
+                subject[sub].push_back(i);
+                same[l].push_back(i);
+            }
+        }
+        for (auto &[l, v] : same)
+            if (v.size() > 1) {
+                std::string list;
+                for (size_t k = 0; k < v.size(); k++) list += (k ? (k + 1 == v.size() ? " and " : ", ") : "") + std::to_string(v[k] + 1);
+                snprintf(b, sizeof b, "Shots %s are the same kind of shot of the same thing (\"%s\").", list.c_str(), sc.shots[v[0]].label.c_str());
+                out.push_back(b);
+            }
+        for (auto &[sub, v] : subject)
+            if (v.size() >= 3) {
+                snprintf(b, sizeof b, "%zu of the %zu shots are about the %s.", v.size(), sc.shots.size(), sub.c_str());
+                out.push_back(b);
+            }
+    }
+    // Two shots showing the same place the same way: their cameras within 4 units of each other on average, looking
+    // within 30 degrees.
+    for (size_t i = 0; i < views.size(); i++)
+        for (size_t j = i + 1; j < views.size(); j++) {
+            const auto &a = views[i], &c = views[j];
+            const size_t n = std::min(a.size(), c.size());
+            if (n < 4) continue;
+            double d = 0, y = 0;
+            for (size_t k = 0; k < n; k++) {
+                const size_t ka = k * (a.size() - 1) / (n - 1), kc = k * (c.size() - 1) / (n - 1);
+                d += std::sqrt(std::pow(a[ka].eye[0] - c[kc].eye[0], 2) + std::pow(a[ka].eye[1] - c[kc].eye[1], 2) +
+                               std::pow(a[ka].eye[2] - c[kc].eye[2], 2));
+                y += std::fabs(std::fmod(a[ka].yaw - c[kc].yaw + 540.0, 360.0) - 180.0);
+            }
+            if (d / n < 4 && y / n < 30) {
+                snprintf(b, sizeof b, "Shots %s and %s show the same place the same way.", name(i).c_str(), name(j).c_str());
+                out.push_back(b);
+            }
+        }
+    // Through a vehicle's spawn (where one sits when the game starts).
+    {
+        std::vector<std::pair<V3, std::string>> spawns;
+        for (auto &m : p.marks)
+            if (m.kind == lshade::Mark::kVehicle) spawns.push_back({{m.p[0], m.p[1], m.p[2]}, m.name});
+        for (auto &o : p.objects)
+            if (o.kind == lshade::Object::kVehicle) {
+                std::string t = o.tag, n = t.substr(t.find_last_of('/') + 1);
+                spawns.push_back({{o.p[0], o.p[1], o.p[2]}, n.substr(0, n.find('.'))});
+            }
+        for (size_t i = 0; i < views.size(); i++)
+            for (auto &[at_, label] : spawns) {
+                bool hit = false;
+                for (auto &v : views[i])
+                    if (std::hypot(v.eye[0] - at_[0], v.eye[1] - at_[1]) < 2.0 && v.eye[2] > at_[2] - 0.5 && v.eye[2] < at_[2] + 2.5) hit = true;
+                if (hit) {
+                    snprintf(b, sizeof b, "Shot %s flies through the %s's spawn.", name(i).c_str(), label.empty() ? "vehicle" : label.c_str());
+                    out.push_back(b);
+                    break;
+                }
+            }
+    }
+    // The scenery shown: each scenery object any shot has in view (within 50 units, in the picture, nothing between).
+    {
+        World w(p);
+        int total = 0, shown = 0;
+        for (auto &o : p.objects) {
+            if (o.kind != lshade::Object::kScenery) continue;
+            total++;
+            const V3 at_{o.p[0], o.p[1], o.p[2] + 0.5};
+            bool seen = false;
+            for (size_t i = 0; i < views.size() && !seen; i++)
+                for (size_t k = 0; k < views[i].size() && !seen; k += 2) {
+                    const View &v = views[i][k];
+                    const double dx = at_[0] - v.eye[0], dy = at_[1] - v.eye[1], dz = at_[2] - v.eye[2];
+                    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist > 50 || dist < 0.5) continue;
+                    const double yaw = std::atan2(dy, dx) * 180 / kPi, pitch = std::asin(dz / dist) * 180 / kPi;
+                    if (std::fabs(std::fmod(yaw - v.yaw + 540.0, 360.0) - 180.0) > v.fov / 2) continue;
+                    if (std::fabs(pitch - v.pitch) > v.fov * 0.375) continue;
+                    if (w.sees(v.eye, short_of(v.eye, at_), true)) seen = true;
+                }
+            if (seen) shown++;
+        }
+        if (total >= 5) {
+            snprintf(b, sizeof b, "Shows %d of the level's %d scenery objects%s.", shown, total,
+                     shown * 3 < total ? ": most of its scenery is never shown" : "");
+            out.push_back(b);
+        }
+    }
+    return out;
+}
+
 double Showcase::length() const {
     double t = 0;
     for (auto &s : shots) t += s.seconds;
