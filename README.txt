@@ -2665,6 +2665,15 @@ From 1.215 (a test for Halo 1 Unlimited, not in the window yet):
     the clusters or their portals. Made for DeathTrap: 23 clusters and
     99 portals (55 of them on its outdoor cluster), which every moving
     object walks to find the clusters its sphere touches.
+From 1.216:
+  - A map converted somewhere other than last time (added to a pack, or
+    moved out of one) has its earlier output taken away, so the Xbox
+    doesn't list it twice: only a folder under Copy to Xbox maps that no
+    other map was converted to last, and only what a conversion writes
+    there (the map, its link files, info.txt, preview.bin, bots.txt,
+    showcase.txt); the folder goes when that empties it. The Xbox's
+    learned bot paths (bots_learned.txt) move to the new folder. A
+    linked map's old PC copy goes too when the new one isn't linked.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

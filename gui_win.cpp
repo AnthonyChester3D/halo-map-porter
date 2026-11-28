@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.215"
+#define HMP_VERSION L"1.216"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -1975,6 +1975,7 @@ struct PackLayout {
     fs::path ce_dir() const { return root / L"PC side" / ce; }
     fs::path mcc_dir() const { return root / L"PC side" / mcc; }
 };
+static void clear_previous_output(const PackLayout &l, const fs::path &in, const fs::path &now, bool linked_now, const Log &log);
 static const size_t kMapListChars = 30;   // (a pack's name and a map folder's, together)
 static const size_t kPackChars = 12;      // (a pack's name at most)
 // A name cut to `most` characters: at a space when there's one in the last third, without what ends it badly.
@@ -2400,7 +2401,10 @@ static void start_convert(bool again = false) {
             std::string where;
             placed = place_conversion(layout, in, out, r, where, post_log, started);
         }
-        if (r.ok && to == Game::Xbox) remember_conversion(in, placed);
+        if (r.ok && to == Game::Xbox) {
+            clear_previous_output(layout, in, placed, !r.link.empty(), post_log);
+            remember_conversion(in, placed);
+        }
         finish(r, std::string("Converted to ") + game_name(to), keys);
     }).detach();
 }
@@ -3015,6 +3019,58 @@ static void start_campaign_convert() {
 }
 
 // ---- the batch window (batch_win.hpp): earlier conversions to the Xbox, converted again one after another
+
+// A map converted somewhere other than last time (added to a pack, or moved out of one): its earlier output taken
+// away, so the Xbox doesn't list it twice. Only a folder under Copy to Xbox maps that holds just that map (no other
+// map converted to it last), and only what a conversion writes there (the map, its link files, info.txt,
+// preview.bin, bots.txt, showcase.txt): the folder goes when that leaves it empty. The Xbox's learned bot paths
+// (bots_learned.txt) move to the new folder when it has none. A linked map's PC copy goes too when the new one
+// isn't linked (the old one's, beside the other PC maps). Call before remember_conversion records the new output.
+static void clear_previous_output(const PackLayout &l, const fs::path &in, const fs::path &now, bool linked_now, const Log &log) {
+    if (l.root.empty() || now.empty()) return;
+    const auto latest = latest_conversions();
+    auto it = latest.find(lower(in.wstring()));
+    if (it == latest.end()) return;
+    const fs::path prev = it->second, dir = prev.parent_path();
+    std::error_code ec;
+    if (same_path(dir, now.parent_path()) || !fs::is_directory(dir, ec)) return;
+    const fs::path rel = dir.lexically_relative(l.maps());
+    if (rel.empty() || rel == "." || *rel.begin() == ".." || std::distance(rel.begin(), rel.end()) < 2) return;
+    for (auto &[other_in, other_out] : latest)   // (another map's folder now)
+        if (other_in != it->first && same_path(other_out.parent_path(), dir)) return;
+    const bool was_linked = [&] {
+        for (auto &e : fs::directory_iterator(dir, ec))
+            if (lower(e.path().extension().wstring()) == L".h1ulink") return true;
+        return false;
+    }();
+    static const std::set<std::wstring> made{L"info.txt", L"preview.bin", L"bots.txt", L"showcase.txt"};
+    int removed = 0;
+    std::vector<fs::path> files;
+    for (auto &e : fs::directory_iterator(dir, ec)) files.push_back(e.path());
+    for (auto &f : files) {
+        const std::wstring name = lower(f.filename().wstring()), ext = lower(f.extension().wstring());
+        std::error_code e2;
+        if (name == L"bots_learned.txt") {
+            const fs::path to = now.parent_path() / f.filename();
+            if (!fs::exists(to, e2)) fs::rename(f, to, e2);
+            continue;
+        }
+        if (same_path(f, prev) || ext == L".h1ulink" || made.count(name)) {
+            fs::remove(f, e2);
+            if (!e2) removed++;
+        }
+    }
+    std::error_code e3;
+    const bool gone = fs::is_empty(dir, e3) && fs::remove(dir, e3);
+    if (was_linked && !linked_now) {
+        std::error_code e4;
+        const fs::path ce = l.ce_dir() / in.filename();
+        if (fs::exists(ce, e4) && fs::remove(ce, e4)) removed++;
+    }
+    if (removed || gone)
+        log("Took away its earlier output in " + N(dir.wstring()) + (gone ? "" : " (the folder kept: it holds other files)") +
+            ", now that it's in " + N(now.parent_path().wstring()));
+}
 
 // Every map converted for the Xbox, "input\toutput" lines (newest last), for the batch window.
 static fs::path history_file() { return appdata_dir(CSIDL_LOCAL_APPDATA) / L"conversions.txt"; }
@@ -3839,6 +3895,7 @@ static void open_batch() {
                         if (std::string t = card_traits(j.cfg, j.card_dir, j.card_name, j.out, j.out.parent_path()); !t.empty()) log(t);
                     if (stock_shared) draw_on_stock(j.cfg, j.out, log);
                     j.out = place_conversion(layout, j.in, j.out, r, where, log);
+                    clear_previous_output(layout, j.in, j.out, !r.link.empty(), log);
                     remember_conversion(j.in, j.out);
                     if (!r.link.empty()) { linked++; st = L"Done, linked"; }
                     else if (j.cfg.xbox_perfect && !r.pair_check.empty()) st = L"Done, not linked: see its pair check";
