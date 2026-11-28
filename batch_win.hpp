@@ -18,6 +18,7 @@ struct Item {
     bool on = true;         // ticked: converted by "Convert ticked"
     std::wstring status;    // what happened the last time it was converted here (kept with the list)
     std::wstring size;      // the Xbox map's size then ("32.95 MB", uncompressed: what the Xbox's limit counts)
+    long long added = 0;    // when it was put in the list (seconds since 1970; 0: before the list kept it)
     std::wstring pack;      // a pack you put it in (right-click "Add to new pack..."): converted into its folder, sharing
                             // its file; "" none (then an MCC Workshop item's pack, if it's in one)
 };

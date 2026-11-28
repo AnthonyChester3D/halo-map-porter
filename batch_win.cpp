@@ -7,6 +7,7 @@
 #include <commdlg.h>
 
 #include <algorithm>
+#include <ctime>
 #include <fstream>
 #include <memory>
 #include <set>
@@ -25,7 +26,7 @@ enum Show { SHOW_ALL, SHOW_TICKED, SHOW_UNTICKED, SHOW_DONE, SHOW_LINKED, SHOW_N
 const wchar_t *kShow[SHOW_COUNT] = {L"All maps", L"Ticked", L"Not ticked", L"Done (all)", L"Done, linked", L"Done, not linked",
                                     L"Failed (all)", L"Failed: too heavy for the Xbox", L"Failed: everything else",
                                     L"Not run yet (or stopped)", L"MCC maps", L"Custom Edition maps", L"Multiplayer", L"Campaign", L"Working set (picked)"};
-const int kCols = 8;
+const int kCols = 9;
 struct Progress { std::wstring status, size, out; };
 const UINT WM_B_PROGRESS = WM_APP + 60, WM_B_DONE = WM_APP + 61;
 
@@ -96,7 +97,11 @@ void load() {
             if (d != std::string::npos) {   // (then its pack)
                 size_t e = l.find('\t', d + 1);
                 it.size = W(l.substr(d + 1, e == std::string::npos ? std::string::npos : e - d - 1));
-                if (e != std::string::npos) it.pack = W(l.substr(e + 1));
+                if (e != std::string::npos) {   // (then its pack, then when it was added)
+                    size_t g = l.find('\t', e + 1);
+                    it.pack = W(l.substr(e + 1, g == std::string::npos ? std::string::npos : g - e - 1));
+                    if (g != std::string::npos) it.added = atoll(l.c_str() + g + 1);
+                }
             }
         }
         St->items.push_back(it);
@@ -111,7 +116,8 @@ void save() {
         for (auto &ch : st)
             if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
         f << (it.on ? "1" : "0") << '\t' << N(it.in) << '\t' << N(it.out) << '\t' << st << '\t' << N(it.size);
-        if (!it.pack.empty()) f << '\t' << N(it.pack);
+        if (!it.pack.empty() || it.added) f << '\t' << N(it.pack);
+        if (it.added) f << '\t' << it.added;
         f << '\n';
     }
 }
@@ -213,6 +219,16 @@ void fill() {
         std::wstring pack = St->packs[i].empty() ? L"" : St->packs[i] + L" (" + std::to_wstring(pack_n[lower(St->packs[i])]) + L")";
         ListView_SetItemText(St->list, row, 6, (LPWSTR)pack.c_str());
         ListView_SetItemText(St->list, row, 7, (LPWSTR)St->kinds[i].c_str());
+        std::wstring when;
+        if (it.added) {
+            time_t t = (time_t)it.added;
+            tm lt{};
+            localtime_s(&lt, &t);
+            wchar_t b[40];
+            wcsftime(b, 40, L"%Y-%m-%d %H:%M", &lt);
+            when = b;
+        }
+        ListView_SetItemText(St->list, row, 8, (LPWSTR)when.c_str());
         ListView_SetCheckState(St->list, row, it.on);
     }
     SendMessageW(St->list, WM_SETREDRAW, TRUE, 0);
@@ -343,7 +359,7 @@ std::wstring natural(const std::wstring &s) {
 // then campaigns (each pack's chapters together, in order), then the rest.
 void sort_by(int col) {
     if (St->running) return;
-    St->sort_up = col == St->sort_col ? !St->sort_up : true;
+    St->sort_up = col == St->sort_col ? !St->sort_up : col != 8;   // (Added: newest first)
     St->sort_col = col;
     std::vector<std::wstring> keys;
     for (size_t i = 0; i < St->items.size(); i++) {
@@ -355,6 +371,11 @@ void sort_by(int col) {
                          : col == 1 ? St->games[i]
                          : col == 2 ? it.out : col == 4 ? it.status
                          : col == 5 ? (St->hooks.card_of ? St->hooks.card_of(it) : L"") : L"";
+        if (col == 8) {   // (by when it was added: newest first the first time)
+            wchar_t b[32];
+            swprintf(b, 32, L"%020lld", it.added);
+            k = b;
+        }
         if (col == 3) {   // (by size: as a number, padded)
             wchar_t b[32];
             swprintf(b, 32, L"%012.2f", _wtof(it.size.c_str()));
@@ -427,6 +448,7 @@ void add_items(const std::vector<Item> &found, int &added) {
         }
         have.insert(lower(f.out));
         ins.insert(lower(f.in));
+        if (!f.added) f.added = (long long)time(nullptr);
         St->items.push_back(f);
         added++;
     }
@@ -836,8 +858,8 @@ void layout() {
     }
     if (d) EndDeferWindowPos(d);
     // (Map, Saved to and Last run widen with the window)
-    const int base[] = {170, 90, 236, 66, 252, 110, 140, 84};
-    const double share[] = {0.15, 0, 0.35, 0, 0.2, 0.15, 0.15, 0};
+    const int base[] = {170, 90, 236, 66, 252, 110, 140, 84, 116};
+    const double share[] = {0.15, 0, 0.35, 0, 0.2, 0.15, 0.15, 0, 0};
     for (int i = 0; i < kCols; i++) ListView_SetColumnWidth(St->list, i, S(base[i]) + (int)(dw * share[i]));
     InvalidateRect(St->wnd, nullptr, TRUE);
 }
@@ -877,7 +899,7 @@ void create_controls() {
     add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 294, 74, 670, 20, IDC_SHOWN);
     ListView_SetExtendedListViewStyle(St->list, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     struct { const wchar_t *t; int w; } cols[] = {{L"Map", 170}, {L"From", 90}, {L"Saved to", 236}, {L"Size", 66}, {L"Last run", 252},
-                                                  {L"Map card", 110}, {L"Pack", 140}, {L"Type", 84}};
+                                                  {L"Map card", 110}, {L"Pack", 140}, {L"Type", 84}, {L"Added", 116}};
     for (int i = 0; i < kCols; i++) {
         LVCOLUMNW c{};
         c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
@@ -887,7 +909,7 @@ void create_controls() {
         ListView_InsertColumn(St->list, i, &c);
     }
     // (the pack shown second, beside the map's name)
-    int order[] = {0, 6, 7, 1, 2, 3, 4, 5};
+    int order[] = {0, 6, 7, 1, 2, 3, 4, 5, 8};
     ListView_SetColumnOrderArray(St->list, kCols, order);
     add(L"BUTTON", L"Find my earlier conversions", WS_TABSTOP, 16, 480, 180, 28, IDC_FIND);
     add(L"BUTTON", L"Add the Convert tab's map", WS_TABSTOP, 204, 480, 170, 28, IDC_ADD);

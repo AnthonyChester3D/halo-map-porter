@@ -2697,6 +2697,9 @@ From 1.218:
     time (hard links: no copying on the same drive). "Delete these on
     the Xbox.txt" lists what the last staging had and this one doesn't:
     an updated pack's old shared file, a map that moved or left the set.
+From 1.219:
+  - The batch list keeps when each map was put in it: an "Added" column
+    (click it to sort, newest first). Maps added before 1.219 have none.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
