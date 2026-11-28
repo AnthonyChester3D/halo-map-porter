@@ -17281,6 +17281,37 @@ bool prepare_for_xbox(Job &job, std::string &err) {
     }
     // Now that each HUD points at the bitmaps it will really draw (PC copies, meter copies), at their sizes.
     fit_hud_textures(job, xsrc, hud_tags);
+    // Stereo weapon fire an effect plays (a gun's firing effect, heard in the world) made mono: the Xbox, like Halo PC,
+    // plays a stereo sound in the player's head wherever it was made, so CMT Dissolusion's every SMG was heard as your
+    // own. (First-person animations' sounds stay stereo: only their player hears them.)
+    if (cfg.xbox_mono_weapon_fire && !cfg.level_shaders_only) {
+        std::set<std::string> cands;
+        std::map<std::string, int> rates;
+        for (auto &e : fs::recursive_directory_iterator(xsrc, ec)) {
+            if (e.path().extension() != ".sound") continue;
+            std::string rel = fs::relative(e.path(), xsrc).generic_u8string();
+            if (in_overlay(rel)) continue;
+            SndTag t;
+            if (read_sound_tag(e.path(), t) && t.cls == 4 && t.channels == 2) cands.insert(rel), rates[rel] = t.rate;
+        }
+        std::vector<std::string> made;
+        if (!cands.empty()) {
+            auto users = find_referrers({xsrc}, cands, {});
+            for (auto &rel : cands) {
+                bool effect = false;
+                for (auto &u : users[rel]) effect = effect || ends_with(u, ".effect");
+                std::string why;
+                if (effect && reencode_sound_now(job, xsrc, rel, why, rates[rel] == 44100 ? 22050 : 0, true)) {
+                    made.push_back(rel);
+                    sound_tags.erase(std::remove(sound_tags.begin(), sound_tags.end(), rel), sound_tags.end());
+                }
+            }
+        }
+        if (!made.empty())
+            job.note("[xbox] made " + std::to_string(made.size()) + " stereo weapon fire sound" + (made.size() == 1 ? "" : "s") +
+                     " mono, so they're heard from where they're fired (a stereo sound plays in your head, wherever it was made): " +
+                     made[0] + (made.size() > 1 ? " and " + std::to_string(made.size() - 1) + " more" : ""));
+    }
     std::map<std::string, std::vector<std::string>> reencoded;   // reason -> sounds
     if (cfg.level_shaders_only) sound_tags.clear();   // (measuring the level: its sounds don't change what's measured)
     if (sound_tags.size() > 5) job.log("Re-encoding " + std::to_string(sound_tags.size()) + " sounds for the Xbox...");

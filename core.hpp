@@ -56,6 +56,9 @@ struct Config {
     // Swap the map's own copies of stock weapons, vehicles and the player model (e.g. a custom tagset's
     // HD sniper rifle) for the Xbox originals that every Xbox multiplayer map already carries.
     bool xbox_use_stock_versions = true;
+    // Stereo weapon fire made mono for the Xbox (a stereo sound plays in the player's head wherever it was made: CMT
+    // Dissolusion's SMG fire, every one heard as your own). Only the map's own weapon_fire sounds an effect plays.
+    bool xbox_mono_weapon_fire = true;
     // Models with lower-detail versions but no switch distances always draw in full; the map's own get stock-style
     // distances. This also does it for stock Xbox models (36 ship that way, mostly trees, rocks and plants), and makes
     // lower-detail versions for Bungie's models that have none, as for the map's own (xbox_make_lods): Precipice's

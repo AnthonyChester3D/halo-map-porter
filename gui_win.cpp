@@ -88,7 +88,7 @@ enum {
     ID_X_OPTIONS_LBL, ID_X_OPTIONS, ID_X_MAKELOD, ID_X_TRIM_LBL, ID_X_TRIM, ID_X_FOLIAGE_LBL, ID_X_FOLIAGE, ID_S_LOD_LBL, ID_S_LOD, ID_S_LOD_BROWSE, ID_S_LOD_HINT, ID_S_TOUR, ID_S_KEEP_FAILED,
     // portals for levels made without them
     ID_X_PORTALS,
-    ID_X_BOTS, ID_X_STOCK_SHARED,
+    ID_X_BOTS, ID_X_STOCK_SHARED, ID_X_MONO_FIRE,
     // the level shaders window
     ID_X_SHADERS,
     ID_X_LODS,
@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.213"
+#define HMP_VERSION L"1.214"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -208,6 +208,7 @@ static void save_settings() {
     ini_set(L"x_lodstock", checked(ID_X_LODSTOCK) ? L"1" : L"0");
     ini_set(L"x_makelod", checked(ID_X_MAKELOD) ? L"1" : L"0");
     ini_set(L"x_bots", checked(ID_X_BOTS) ? L"1" : L"0");
+    ini_set(L"x_mono_fire", checked(ID_X_MONO_FIRE) ? L"1" : L"0");
     ini_set(L"x_stock_shared", checked(ID_X_STOCK_SHARED) ? L"1" : L"0");
     ini_set(L"x_trim", std::to_wstring(std::max(0, sel(ID_X_TRIM))));
     ini_set(L"x_foliage", std::to_wstring(std::max(0, sel(ID_X_FOLIAGE))));
@@ -648,6 +649,7 @@ static void apply_xbox_options(Config &cfg) {
     cfg.xbox_lod_stock_models = checked(ID_X_LODSTOCK);
     cfg.xbox_make_lods = checked(ID_X_MAKELOD);
     cfg.xbox_bot_nodes = checked(ID_X_BOTS);
+    cfg.xbox_mono_weapon_fire = checked(ID_X_MONO_FIRE);
     cfg.xbox_trim_models = std::clamp(sel(ID_X_TRIM), 0, 5);
     cfg.xbox_foliage_cards = std::clamp(sel(ID_X_FOLIAGE), 0, 3) * 25;
     cfg.xbox_map_options = N(get_text(ID_X_OPTIONS));
@@ -5072,8 +5074,10 @@ static void create_controls() {
     button(2, L"Level...", 534, y - 4, 96, ID_X_SHADERS);
     button(2, L"LODs...", 638, y - 4, 96, ID_X_LODS);
     y += 26;
-    check(2, L"Add waypoints for Halo 1 Unlimited's bots where they can't find their way (item spawn points that spawn nothing)",
-          26, y, 708, ID_X_BOTS);
+    check(2, L"Add waypoints for Halo 1 Unlimited's bots where they can't find their way", 26, y, 430, ID_X_BOTS);
+    // (a stereo sound plays in the player's head, wherever it was made: CMT Dissolusion's SMG fire, every one heard as
+    // your own; made mono, it's heard from where it's fired)
+    check(2, L"Mono weapon fire (heard where it's fired)", 466, y, 268, ID_X_MONO_FIRE);
     y += 26;
     // (and format 4, locked 2026-11-23: each map's tag data rebuilt as it loads from stocktags.shared and its pack's file;
     // Halo 1 Unlimited's installer 66 builds stocktags.shared on every Xbox, and only a build that reads format 4 loads them)
@@ -5190,6 +5194,7 @@ static void create_controls() {
     set_check(ID_X_LODSTOCK, ini_get(L"x_lodstock", L"0") == L"1");
     set_check(ID_X_MAKELOD, ini_get(L"x_makelod", L"1") == L"1");
     set_check(ID_X_BOTS, ini_get(L"x_bots", L"1") == L"1");
+    set_check(ID_X_MONO_FIRE, ini_get(L"x_mono_fire", L"1") == L"1");
     set_check(ID_X_STOCK_SHARED, ini_get(L"x_stock_shared", L"0") == L"1");
     SendDlgItemMessageW(g_wnd, ID_X_TRIM, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_trim", L"1").c_str()), 0, 5), 0);
     SendDlgItemMessageW(g_wnd, ID_X_FOLIAGE, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_foliage", L"0").c_str()), 0, 3), 0);
@@ -5331,7 +5336,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_X_PERFECT:
             if (code == BN_CLICKED) { update_perfect(); save_settings(); }
             break;
-        case ID_X_LODSTOCK: case ID_X_MAKELOD: case ID_X_BOTS: case ID_X_STOCK_SHARED: case ID_S_KEEP_FAILED: case ID_X_SHRINK_STOCK:
+        case ID_X_LODSTOCK: case ID_X_MAKELOD: case ID_X_BOTS: case ID_X_MONO_FIRE: case ID_X_STOCK_SHARED: case ID_S_KEEP_FAILED: case ID_X_SHRINK_STOCK:
             if (code == BN_CLICKED) save_settings();
             break;
         case ID_X_PORTALS: case ID_X_TRIM: case ID_X_ANIM: case ID_X_FOLIAGE:

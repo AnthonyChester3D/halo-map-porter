@@ -2647,6 +2647,13 @@ From 1.213:
     pixel whatever the element's scale, so the ammo and grenade counts
     came out twice the size of their panels. The Xbox's globals now use
     a copy of those digits at half their size.
+From 1.214:
+  - "Mono weapon fire (heard where it's fired)", on the Xbox tab, on to
+    start with: the map's own stereo weapon fire sounds that an effect
+    plays (a gun's firing effect) are made mono for the Xbox. A stereo
+    sound plays in the player's head wherever it was made, so on CMT
+    Dissolusion every SMG anywhere was heard as your own. First-person
+    animations' sounds stay stereo (only their player hears them).
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
