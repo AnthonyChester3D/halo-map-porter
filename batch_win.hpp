@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,12 @@ struct Hooks {
     std::function<std::vector<std::wstring>(HWND owner, std::wstring &note)> workshop;
     // "Map stats": the report on the weapons, vehicles, bipeds, skies and weather of every map converted, opened.
     std::function<void(HWND owner)> stats;
+    // The working set: the maps you picked on the release page ("Pick"), by their map's name ("cliffhanger"), lower
+    // case; and packs you picked, as "pack:<name>". Read as the window opens and with "Show: Working set".
+    std::function<std::set<std::wstring>()> working_set;
+    // "Stage for the Xbox": these maps (the working set's, as the list has them) copied into one folder laid out as the
+    // Xbox's maps folder, with what to delete there since the last staging. Returns what happened, for the status line.
+    std::function<std::wstring(HWND owner, const std::vector<Item> &items, const std::vector<std::wstring> &packs)> stage;
 };
 const int kMaxAtOnce = 8;
 

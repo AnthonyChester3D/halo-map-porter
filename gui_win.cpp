@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.217"
+#define HMP_VERSION L"1.218"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3081,6 +3081,116 @@ static void clear_previous_output(const PackLayout &l, const fs::path &in, const
             ", now that it's in " + N(now.parent_path().wstring()));
 }
 
+// The working set: the maps picked on the release page ("Pick"), one map name a line ("cliffhanger"), and packs as
+// "pack:<name>" lines, in working_set.txt beside the app's other files (Claude writes it from the page). Lower case.
+static std::set<std::wstring> read_working_set() {
+    std::set<std::wstring> w;
+    std::ifstream f(appdata_dir(CSIDL_LOCAL_APPDATA) / L"working_set.txt", std::ios::binary);
+    for (std::string l; std::getline(f, l);) {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (l.empty() || l[0] == '#') continue;
+        w.insert(lower(W(l)));
+    }
+    return w;
+}
+
+// "Stage for the Xbox": the working set in one folder laid out as the Xbox's maps folder, <Save to>\To Xbox\maps\:
+// each map on its own (Crossplay or Xbox) in maps\Working\<its folder>\, a pack's maps with their pack, the whole pack
+// folder (its .shared and every map in it) as maps\<pack>\. Made again each time (files hard-linked where they can be:
+// no copying). staged.txt keeps what went in; "Delete these on the Xbox.txt" lists what the last staging had and this
+// one doesn't (an updated pack's old .shared, a map that moved or left the working set).
+static const wchar_t *kWorkingPack = L"Working";
+static std::wstring stage_for_xbox(HWND owner, const std::vector<batchui::Item> &items, const std::vector<std::wstring> &packs) {
+    const PackLayout l = pack_layout();
+    if (l.root.empty()) return L"Staging needs the batch's \"Save to\" folder (it stages from Copy to Xbox maps there).";
+    const fs::path stage = l.root / L"To Xbox", maps = stage / L"maps";
+    std::error_code ec;
+    // What to put where: (source folder, its place under maps\), whole folders.
+    std::vector<std::pair<fs::path, fs::path>> plan;
+    std::set<std::wstring> planned;
+    std::vector<std::wstring> missing;
+    for (size_t i = 0; i < items.size(); i++) {
+        const fs::path out(items[i].out), dir = out.parent_path();
+        if (!fs::exists(out, ec)) { missing.push_back(fs::path(items[i].in).filename().wstring()); continue; }
+        const fs::path rel = dir.lexically_relative(l.maps());
+        fs::path from, to;
+        if (!rel.empty() && *rel.begin() != ".." && std::distance(rel.begin(), rel.end()) == 2 &&
+            (same_path(*rel.begin(), l.crossplay) || same_path(*rel.begin(), l.xbox))) {
+            from = dir;
+            to = fs::path(kWorkingPack) / dir.filename();
+        } else if (!rel.empty() && *rel.begin() != ".." && std::distance(rel.begin(), rel.end()) == 2) {
+            from = l.maps() / *rel.begin();   // (a pack: all of it)
+            to = *rel.begin();
+        } else {
+            from = dir;   // (saved somewhere of its own: as a map on its own)
+            to = fs::path(kWorkingPack) / dir.filename();
+        }
+        (void)packs;
+        if (planned.insert(lower(to.wstring())).second) plan.push_back({from, to});
+    }
+    if (plan.empty()) return L"Nothing staged: the working set's maps aren't converted yet" +
+                             (missing.empty() ? std::wstring(L".") : L" (" + std::to_wstring(missing.size()) + L" not found).");
+    // What the last staging had.
+    std::set<std::wstring> before, now;
+    {
+        std::ifstream f(stage / L"staged.txt", std::ios::binary);
+        for (std::string s; std::getline(f, s);) {
+            if (!s.empty() && s.back() == '\r') s.pop_back();
+            if (!s.empty()) before.insert(W(s));
+        }
+    }
+    // Made again: the old maps folder away, each planned folder linked (or copied) in.
+    fs::remove_all(maps, ec);
+    fs::create_directories(maps, ec);
+    long long bytes = 0;
+    int files = 0;
+    for (auto &[from, to] : plan)
+        for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const fs::path rel = it->path().lexically_relative(from), dst = maps / to / rel;
+            std::error_code e2;
+            fs::create_directories(dst.parent_path(), e2);
+            fs::create_hard_link(it->path(), dst, e2);
+            if (e2) { e2.clear(); fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, e2); }
+            if (e2) continue;
+            now.insert((fs::path(L"maps") / to / rel).wstring());
+            bytes += (long long)fs::file_size(it->path(), e2);
+            files++;
+        }
+    // What to delete on the Xbox: last time's files not staged now (whole folders when nothing of one is staged now).
+    std::vector<std::wstring> gone;
+    {
+        std::set<std::wstring> now_dirs;
+        for (auto &n : now) now_dirs.insert(lower(fs::path(n).parent_path().wstring()));
+        std::set<std::wstring> dirs_listed;
+        for (auto &b : before) {
+            if (now.count(b)) continue;
+            const fs::path d = fs::path(b).parent_path();
+            if (!now_dirs.count(lower(d.wstring()))) {   // (its folder isn't staged now: the folder)
+                if (dirs_listed.insert(lower(d.wstring())).second) gone.push_back(d.wstring() + L"\\  (the whole folder)");
+            } else gone.push_back(b);
+        }
+    }
+    {
+        std::ofstream f(stage / L"staged.txt", std::ios::binary | std::ios::trunc);
+        for (auto &n : now) f << N(n) << "\r\n";
+    }
+    {
+        std::ofstream f(stage / L"Delete these on the Xbox.txt", std::ios::binary | std::ios::trunc);
+        f << "# Delete these from the Xbox's E:\\...\\maps folder before copying To Xbox\\maps over it (they were staged last time\r\n"
+             "# and aren't now: an updated pack's old shared file, a map that moved or left the working set).\r\n";
+        if (gone.empty()) f << "# (nothing)\r\n";
+        for (auto &g : gone) f << N(g) << "\r\n";
+    }
+    ShellExecuteW(owner, L"open", stage.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    wchar_t mb[32];
+    swprintf(mb, 32, L"%.1f MB", bytes / 1048576.0);
+    return L"Staged " + std::to_wstring(plan.size()) + L" folder" + (plan.size() == 1 ? L"" : L"s") + L" (" + std::to_wstring(files) +
+           L" files, " + mb + L") in " + stage.wstring() + L"\\maps" +
+           (gone.empty() ? L"; nothing to delete on the Xbox" : L"; " + std::to_wstring(gone.size()) + L" to delete on the Xbox first (see its list)") +
+           (missing.empty() ? L"." : L"; " + std::to_wstring(missing.size()) + L" not converted yet.");
+}
+
 // Every map converted for the Xbox, "input\toutput" lines (newest last), for the batch window.
 static fs::path history_file() { return appdata_dir(CSIDL_LOCAL_APPDATA) / L"conversions.txt"; }
 static std::mutex g_history_lock;
@@ -3174,6 +3284,10 @@ static void open_batch() {
     save_settings();
     batchui::Hooks h;
     h.find = find_earlier_conversions;
+    h.working_set = [] { return read_working_set(); };
+    h.stage = [](HWND owner, const std::vector<batchui::Item> &items, const std::vector<std::wstring> &packs) {
+        return stage_for_xbox(owner, items, packs);
+    };
     h.current = [](batchui::Item &it) {
         fs::path in(get_text(ID_IN)), out(get_text(ID_OUT));
         if (in.empty() || out.empty() || !fs::exists(in) || combo_game(ID_TO) != Game::Xbox) return false;

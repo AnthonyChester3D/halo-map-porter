@@ -2685,6 +2685,18 @@ From 1.217:
     vehicle's spawn, and how much of the level's scenery any shot shows.
     "QC: Pass" / "Needs fixing" (with a note) are kept with the map; a
     change to the shots afterwards clears the call.
+From 1.218:
+  - The working set: the maps picked on the release page ("Pick"), in
+    working_set.txt beside the app's files (a map's name a line, packs
+    as "pack:<name>"). The batch window's Show list has "Working set
+    (picked)".
+  - "Stage for the Xbox..." in the batch window: the working set in one
+    folder laid out as the Xbox's maps folder, <Save to>\To Xbox\maps\:
+    maps on their own in maps\Working\<map>\, a pack's maps with their
+    whole pack folder (its .shared too) as maps\<pack>\. Made again each
+    time (hard links: no copying on the same drive). "Delete these on
+    the Xbox.txt" lists what the last staging had and this one doesn't:
+    an updated pack's old shared file, a map that moved or left the set.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

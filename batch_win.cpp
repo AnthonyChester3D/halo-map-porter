@@ -18,13 +18,13 @@ namespace {
 
 enum { IDC_INTRO = 400, IDC_STATS = 499, IDC_LIST, IDC_FIND, IDC_ADD, IDC_REMOVE, IDC_ALL, IDC_NONE, IDC_GO, IDC_STOP, IDC_CLOSE, IDC_STATUS,
        IDC_BROWSE, IDC_AT_ONCE_LBL, IDC_AT_ONCE, IDC_ROOT_LBL, IDC_ROOT, IDC_ROOT_BROWSE, IDC_PACKS_LBL, IDC_PACK_CROSS,
-       IDC_PACK_CE, IDC_PACK_XBOX, IDC_WORKSHOP, IDC_PACK_MCC, IDC_SHOW_LBL, IDC_SHOW, IDC_SHOWN, IDC_EXTRAS };
+       IDC_PACK_CE, IDC_PACK_XBOX, IDC_WORKSHOP, IDC_PACK_MCC, IDC_SHOW_LBL, IDC_SHOW, IDC_SHOWN, IDC_EXTRAS, IDC_STAGE };
 // What the list shows ("Show:"), by each map's last run, game and kind
 enum Show { SHOW_ALL, SHOW_TICKED, SHOW_UNTICKED, SHOW_DONE, SHOW_LINKED, SHOW_NOT_LINKED, SHOW_FAILED, SHOW_HEAVY, SHOW_FIXABLE,
-            SHOW_NOT_RUN, SHOW_MCC, SHOW_CE, SHOW_MP, SHOW_CAMPAIGN, SHOW_COUNT };
+            SHOW_NOT_RUN, SHOW_MCC, SHOW_CE, SHOW_MP, SHOW_CAMPAIGN, SHOW_WORKING, SHOW_COUNT };
 const wchar_t *kShow[SHOW_COUNT] = {L"All maps", L"Ticked", L"Not ticked", L"Done (all)", L"Done, linked", L"Done, not linked",
                                     L"Failed (all)", L"Failed: too heavy for the Xbox", L"Failed: everything else",
-                                    L"Not run yet (or stopped)", L"MCC maps", L"Custom Edition maps", L"Multiplayer", L"Campaign"};
+                                    L"Not run yet (or stopped)", L"MCC maps", L"Custom Edition maps", L"Multiplayer", L"Campaign", L"Working set (picked)"};
 const int kCols = 8;
 struct Progress { std::wstring status, size, out; };
 const UINT WM_B_PROGRESS = WM_APP + 60, WM_B_DONE = WM_APP + 61;
@@ -43,6 +43,7 @@ struct State {
     std::vector<std::wstring> games, kinds;   // (each item's game and kind, read once a map)
     std::map<std::wstring, std::pair<std::wstring, std::wstring>> known;   // (by map: its game and kind)
     int show = SHOW_ALL;
+    std::set<std::wstring> working;   // (the working set: maps' names and "pack:" packs, lower case)
     std::vector<int> rows, row_of;   // (the list's rows: each one's item; each item's row, -1 when it isn't shown)
     // (each control's place as laid out at the design size, 980 x 598, and how it follows the window's size: x 0 stays
     // left, 1 stays right, 2 stretches; y 0 stays at the top, 1 at the bottom, 2 stretches)
@@ -132,6 +133,18 @@ Outcome outcome(const std::wstring &status) {
     }
     return NOT_RUN;   // (never run, or waiting / converting when a run stopped)
 }
+std::wstring low(std::wstring s) {
+    for (auto &c : s) c = (wchar_t)towlower(c);
+    return s;
+}
+// In the working set: its map's name (the input's or the Xbox map's), or its pack.
+bool in_working(size_t i) {
+    if (St->working.empty()) return false;
+    const Item &it = St->items[i];
+    if (St->working.count(low(fs::path(it.in).stem().wstring())) || St->working.count(low(fs::path(it.out).stem().wstring())))
+        return true;
+    return i < St->packs.size() && !St->packs[i].empty() && St->working.count(L"pack:" + low(St->packs[i]));
+}
 bool shown(size_t i) {
     const Item &it = St->items[i];
     const Outcome o = outcome(it.status);
@@ -149,6 +162,7 @@ bool shown(size_t i) {
     case SHOW_CE: return St->games[i] == L"Custom Edition";
     case SHOW_MP: return St->kinds[i] == L"Multiplayer";
     case SHOW_CAMPAIGN: return St->kinds[i] == L"Campaign";
+    case SHOW_WORKING: return in_working(i);
     default: return true;
     }
 }
@@ -629,6 +643,19 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_STATS:
             if (St->hooks.stats) St->hooks.stats(h);
             return 0;
+        case IDC_STAGE: {
+            if (!St->hooks.stage || St->running) return 0;
+            if (St->hooks.working_set) St->working = St->hooks.working_set();
+            if (St->packs.size() != St->items.size()) fill();
+            std::vector<Item> its;
+            std::vector<std::wstring> pk;
+            for (size_t i = 0; i < St->items.size(); i++)
+                if (in_working(i)) { its.push_back(St->items[i]); pk.push_back(St->packs[i]); }
+            std::wstring said = its.empty() ? L"Nothing to stage: no map in the list is in the working set (Pick maps on the release page)."
+                                            : St->hooks.stage(h, its, pk);
+            SetWindowTextW(item(IDC_STATUS), said.c_str());
+            return 0;
+        }
         case IDC_FIND: {
             if (!St->hooks.find) return 0;
             HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
@@ -760,6 +787,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_SHOW:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 St->show = std::clamp((int)SendMessageW(item(IDC_SHOW), CB_GETCURSEL, 0, 0), 0, SHOW_COUNT - 1);
+                if (St->show == SHOW_WORKING && St->hooks.working_set) St->working = St->hooks.working_set();
                 fill();
                 update_buttons();
             }
@@ -822,7 +850,8 @@ HWND add(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int
     int ax = 0, ay = y >= 470 ? 1 : 0;
     if (id == IDC_INTRO || id == IDC_STATUS || id == IDC_ROOT || id == IDC_SHOWN) ax = 2;   // (Save to grows; the packs stay right of it)
     if (id == IDC_ROOT_BROWSE || id == IDC_PACKS_LBL || id == IDC_PACK_CROSS || id == IDC_PACK_CE || id == IDC_PACK_MCC || id == IDC_PACK_XBOX) ax = 1;
-    if (id == IDC_AT_ONCE_LBL || id == IDC_AT_ONCE || id == IDC_STOP || id == IDC_GO || id == IDC_CLOSE || id == IDC_EXTRAS) ax = 1;
+    if (id == IDC_AT_ONCE_LBL || id == IDC_AT_ONCE || id == IDC_STOP || id == IDC_GO || id == IDC_CLOSE || id == IDC_EXTRAS ||
+        id == IDC_STAGE) ax = 1;
     St->anchors.push_back({id, x, y, w, h, ax, ay});
     return c;
 }
@@ -877,7 +906,9 @@ void create_controls() {
     add(L"EDIT", St->hooks.crossplay_ce.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 546, 518, 160, 24, IDC_PACK_CE);
     add(L"EDIT", St->hooks.crossplay_mcc.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 710, 518, 130, 24, IDC_PACK_MCC);
     add(L"EDIT", St->hooks.xbox.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 844, 518, 120, 24, IDC_PACK_XBOX);
-    add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 560, 390, 20, IDC_STATUS);
+    add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 560, 230, 20, IDC_STATUS);
+    // (the working set copied into one folder laid out as the Xbox's maps folder)
+    add(L"BUTTON", L"Stage for the Xbox...", WS_TABSTOP, 252, 554, 150, 30, IDC_STAGE);
     // (each map at once is an Invader build of its own: about one per two processor cores)
     add(L"STATIC", L"Maps at once:", SS_NOPREFIX | SS_RIGHT, 410, 560, 96, 20, IDC_AT_ONCE_LBL);
     HWND at = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 512, 556, 64, 240, IDC_AT_ONCE);
@@ -926,6 +957,7 @@ void open(HWND owner, const fs::path &list_file, Hooks hooks) {
     st.font = CreateFontW(-MulDiv(9, st.dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     st.file = list_file;
     st.hooks = std::move(hooks);
+    if (st.hooks.working_set) st.working = st.hooks.working_set();
     load();
     // (wider than its design size to start, as the monitor allows; any size down to that)
     RECT r{0, 0, S(1280), S(700)};
