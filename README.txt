@@ -2640,6 +2640,13 @@ From 1.212:
     bare error onto the warning line above it, so 1.211 still didn't see
     it. (Tried on Asylum's texture: 256x256x32 now 32x32x32, 9.6 MB of
     pixels now 150 KB.)
+From 1.213:
+  - Counts on a HUD Halo PC draws at half size (high-res scaling), with
+    the digits the Xbox has too (the stock ui\hud\counter, as the
+    protected H2_ maps keep it): the Xbox draws a digit a texel to a
+    pixel whatever the element's scale, so the ammo and grenade counts
+    came out twice the size of their panels. The Xbox's globals now use
+    a copy of those digits at half their size.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

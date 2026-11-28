@@ -15197,6 +15197,7 @@ static int hud_anchor_of(const std::map<std::string, std::string> &vals, const s
 //    and bottom of the screen) go into copies of the HUD, one per anchor, chained after it as its child HUDs (the
 //    Xbox draws the whole chain, each from its own anchor), so they stay at their edges on a split screen too.
 // Copies made are added to `hud_tags`.
+static bool map_hud_digits(Job &job, const fs::path &xsrc, const std::string &md, std::string &how, int extra_halvings);
 void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string> &hud_tags) {
     if (hud_tags.empty()) return;
     const Config &cfg = job.cfg;
@@ -15225,6 +15226,7 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
         bool own = false;         // anchor_key is the element's own (a weapon HUD's per-element anchor)
     };
     std::map<std::string, bool> half;   // bitmap -> flagged "half hud scale" / "force hud use highres scale"
+    int numbers_half = 0, numbers_full = 0;   // number elements (ammo, grenade counts) Halo PC draws at half size, and not
     int scaled = 0, high_res = 0, moved = 0, numbers = 0, anchored = 0, copies = 0, tags960 = 0, tags480 = 0, to_edges = 0,
         crosshairs = 0;
     // A map from MCC (its HUDs' canvases were read from it, or its HUDs are laid out as MCC's).
@@ -15353,6 +15355,8 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
         std::map<std::string, double> scale_now;   // element base -> its width and height scale once set
         for (auto &e : elems) {
             double factor = 1;
+            if (e.bitmap.empty() && (e.base.rfind("number_elements[", 0) == 0 || e.base.find("numbers") != std::string::npos))
+                (e.flag && !c960 ? numbers_half : numbers_full)++;
             if (e.flag) {
                 sets.push_back({e.base + "scaling_flags.use_high_res_scale", "0"});
                 high_res++;
@@ -15535,6 +15539,30 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
         if (ok) copies += (int)outs.size() - 1;
     }
     for (auto &m : made) hud_tags.push_back(m);
+    // The map's counts drawn at half size on Halo PC (high-res scaling) with digits the Xbox has too (the stock
+    // ui\hud\counter: H2_Momentum's, which a protection tool left by its name): the Xbox draws a digit a texel to a
+    // pixel at any element scale, so its counts came out twice the size of their panels. A copy of the digits halved.
+    if (numbers_half > numbers_full && job.from != Game::MCC && !guess) {
+        const std::string g = "globals/globals.globals", dk = "interface_bitmaps[0].hud_digits_definition";
+        fs::path gdir = job.owner(g);
+        std::string md;
+        if (!gdir.empty())
+            for (auto &[k, v] : list_values(cfg, gdir, g))
+                if (k == dk) md = norm_rel(v);
+        if (!md.empty() && !ends_with(md, ".hud_number")) md += ".hud_number";
+        if (!md.empty() && in_overlay(md) && md.find("_xbox_half") == std::string::npos) {
+            const std::string half_md = md.substr(0, md.size() - 11) + "_xbox_half.hud_number";
+            std::error_code ec;
+            fs::create_directories((xsrc / from_u8(half_md)).parent_path(), ec);
+            copy_over(job.overlay / from_u8(md), xsrc / from_u8(half_md), ec);
+            std::string how;
+            if (!ec && map_hud_digits(job, xsrc, half_md, how, 1) && job.edit(g, dk, half_md))
+                job.note("[xbox] the HUD's " + std::to_string(numbers_half) + " counts Halo PC draws at half size use the Xbox's digits (" +
+                         fs::path(from_u8(md)).filename().u8string() + "): a copy at half their size, so they fit their panels");
+            else
+                fs::remove(xsrc / from_u8(half_md), ec);
+        }
+    }
     if (tags960)
         job.note("[xbox] " + std::to_string(tags960) + " of this map's HUDs are laid out for MCC's double-size HUD" +
                  (drawn960.empty() ? std::string()
@@ -15905,7 +15933,7 @@ static void merge_nav_arrows(Job &job, const fs::path &xsrc, const std::vector<s
 // draws HUD digits at half that (the screen width halved too), and a sheet flagged "half hud scale" or "force hud use
 // highres scale" at half again for each: a copy of the sheet is shrunk to the size MCC shows (the map's other HUD
 // elements may draw the same sheet), and the widths scaled to match. False if it can't be done (the Xbox's digits stay).
-static bool map_hud_digits(Job &job, const fs::path &xsrc, const std::string &md, std::string &how) {
+static bool map_hud_digits(Job &job, const fs::path &xsrc, const std::string &md, std::string &how, int extra_halvings) {
     const Config &cfg = job.cfg;
     auto kv = list_values(cfg, xsrc, md);
     std::map<std::string, std::string> v(kv.begin(), kv.end());
@@ -15916,6 +15944,7 @@ static bool map_hud_digits(Job &job, const fs::path &xsrc, const std::string &md
     fs::path bdir = stock ? job.overlay : xsrc;
     if (!fs::exists(bdir / from_u8(bm))) return false;
     int halvings = job.from == Game::MCC || mcc_hud_layout(job, !job.user_tags.empty() ? job.user_tags : job.source) ? 1 : 0;
+    halvings += extra_halvings;
     const double widths = halvings ? 0.5 : 1.0;
     for (auto k : {"flags.half_hud_scale", "flags.force_hud_use_highres_scale"}) {
         std::string g;
@@ -16113,7 +16142,7 @@ void merge_map_globals(Job &job, const fs::path &xsrc) {
         // 1b. HUD digits.
         const std::string dk = "interface_bitmaps[0].hud_digits_definition";
         std::string md = norm_rel(mv[dk]), xd = norm_rel(xv[dk]), how;
-        if (!md.empty() && md != xd && !in_overlay(md) && fs::exists(xsrc / from_u8(md)) && map_hud_digits(job, xsrc, md, how)) {
+        if (!md.empty() && md != xd && !in_overlay(md) && fs::exists(xsrc / from_u8(md)) && map_hud_digits(job, xsrc, md, how, 0)) {
             sets.push_back({dk, md});
             what.push_back(how);
         }
