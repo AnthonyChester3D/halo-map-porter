@@ -2706,6 +2706,12 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.224:
+  - A pack's earlier shared file goes when the pack is stored again,
+    whichever way its name was spelled: the Packs tab writes "H3_CE",
+    the batch "H3 CE", and the one written under the other spelling
+    used to stay behind. One a map still draws on always stays.
+
 From 1.223:
   - The batch list keeps its place when it changes under you (a pack
     picked, maps added or removed, a run's results): the same map stays

@@ -1731,12 +1731,24 @@ Result make(const fs::path &folder, const std::string &base_name, const std::vec
                 const fs::path dir = src.first.parent_path().empty() ? fs::path(".") : src.first.parent_path();
                 if (f != "stock.shared" && fs::equivalent(dir, folder.empty() ? fs::path(".") : folder, e4)) former.insert(f);
             }
+            // (the pack's name as its letters and digits only: a version written under the name spelled another way, as
+            // the Packs tab's "H3_CE" and the batch's "H3 CE", or shortened to fit, is the same pack's)
+            auto same_pack = [](const std::string &a, const std::string &b) {
+                auto squash = [](const std::string &t) {
+                    std::string o;
+                    for (unsigned char c : t) if (isalnum(c)) o += (char)tolower(c);
+                    return o;
+                };
+                const std::string x = squash(a), y = squash(b);
+                return !x.empty() && x == y;
+            };
             auto earlier = [&](const std::string &f) {
-                if (f == base + ".shared") return true;
-                if (f.size() != base.size() + 16 || f.compare(0, base.size() + 1, base + "-") != 0 || f.compare(base.size() + 9, 7, ".shared") != 0) return false;
-                for (size_t k = base.size() + 1; k < base.size() + 9; k++)
+                if (f.size() < 8 || f.compare(f.size() - 7, 7, ".shared") != 0 || f == "stock.shared" || f == "stocktags.shared") return false;
+                if (same_pack(f.substr(0, f.size() - 7), base)) return true;   // (<pack>.shared)
+                if (f.size() < 17 || f[f.size() - 16] != '-') return false;
+                for (size_t k = f.size() - 15; k < f.size() - 7; k++)
                     if (!isxdigit((unsigned char)f[k]) || isupper((unsigned char)f[k])) return false;
-                return true;
+                return same_pack(f.substr(0, f.size() - 16), base);
             };
             std::error_code ec;
             std::vector<fs::path> gone;
