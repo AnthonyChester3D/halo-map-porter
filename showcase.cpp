@@ -804,31 +804,96 @@ std::vector<std::string> audit(const lshade::Preview &p, const Showcase &sc) {
                 }
             }
     }
-    // The scenery shown: each scenery object any shot has in view (within 50 units, in the picture, nothing between).
+    // How much of the level the flythrough shows (the level's surfaces, by area: its looks, not its scenery tags), and
+    // which ninths of the map (a 3 x 3 grid over the level, seen from above) it never shows.
     {
         World w(p);
-        int total = 0, shown = 0;
-        for (auto &o : p.objects) {
-            if (o.kind != lshade::Object::kScenery) continue;
-            total++;
-            const V3 at_{o.p[0], o.p[1], o.p[2] + 0.5};
-            bool seen = false;
-            for (size_t i = 0; i < views.size() && !seen; i++)
-                for (size_t k = 0; k < views[i].size() && !seen; k += 2) {
+        struct Sample { V3 at, n; double area; int ninth; };
+        std::vector<Sample> pts;
+        double total = 0;
+        double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+        for (auto &t : p.triangles)
+            for (auto &v : t.v) { x0 = std::min(x0, (double)v.p[0]); x1 = std::max(x1, (double)v.p[0]); y0 = std::min(y0, (double)v.p[1]); y1 = std::max(y1, (double)v.p[1]); }
+        for (size_t i = 0; i < p.triangles.size(); i++) {
+            const auto &t = p.triangles[i];
+            if (!w.opaque[i]) continue;
+            const V3 a{t.v[0].p[0], t.v[0].p[1], t.v[0].p[2]}, b2{t.v[1].p[0], t.v[1].p[1], t.v[1].p[2]}, c{t.v[2].p[0], t.v[2].p[1], t.v[2].p[2]};
+            const V3 u{b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            V3 n{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const double len2 = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (len2 < 1e-6) continue;
+            const double area = len2 / 2;
+            n = {n[0] / len2, n[1] / len2, n[2] / len2};
+            const V3 at_{(a[0] + b2[0] + c[0]) / 3, (a[1] + b2[1] + c[1]) / 3, (a[2] + b2[2] + c[2]) / 3};
+            const int gx = std::clamp((int)((at_[0] - x0) / std::max(1e-6, x1 - x0) * 3), 0, 2),
+                      gy = std::clamp((int)((at_[1] - y0) / std::max(1e-6, y1 - y0) * 3), 0, 2);
+            pts.push_back({at_, n, area, gy * 3 + gx});
+            total += area;
+        }
+        // (at most 3,000 of them, the biggest kept whole, the rest in turn)
+        if (pts.size() > 3000) {
+            std::sort(pts.begin(), pts.end(), [](const Sample &x, const Sample &y) { return x.area > y.area; });
+            std::vector<Sample> keep(pts.begin(), pts.begin() + 1500);
+            const size_t step = (pts.size() - 1500) / 1500 + 1;
+            for (size_t i = 1500; i < pts.size(); i += step) {
+                Sample s2 = pts[i];
+                s2.area *= (double)step;
+                keep.push_back(s2);
+            }
+            pts.swap(keep);
+            total = 0;
+            for (auto &q : pts) total += q.area;
+        }
+        // Only what a player can see from somewhere they play (the level's back sides, underneaths and insides count
+        // for nothing): seen from a spawn, an item, a flag or a vehicle's place, at eye height, within 150 units.
+        std::vector<V3> eyes;
+        for (auto &m : p.marks) eyes.push_back({m.p[0], m.p[1], m.p[2] + 0.62});
+        auto through = [&](const V3 &from, const V3 &to) {
+            V3 d{from[0] - to[0], from[1] - to[1], from[2] - to[2]};
+            const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (l < 0.7) return true;
+            const V3 tp{to[0] + d[0] * 0.6 / l, to[1] + d[1] * 0.6 / l, to[2] + d[2] * 0.6 / l};
+            return w.sees(from, tp, false);
+        };
+        std::vector<Sample> play;
+        for (auto &q : pts) {
+            for (auto &e : eyes) {
+                const double dx = q.at[0] - e[0], dy = q.at[1] - e[1], dz = q.at[2] - e[2];
+                if (dx * dx + dy * dy + dz * dz > 150.0 * 150.0) continue;
+                if (through(e, q.at)) { play.push_back(q); break; }
+            }
+        }
+        if (!eyes.empty()) pts.swap(play);
+        total = 0;
+        for (auto &q : pts) total += q.area;
+        double seen = 0, ninth_all[9] = {}, ninth_seen[9] = {};
+        for (auto &q : pts) {
+            ninth_all[q.ninth] += q.area;
+            bool ok = false;
+            for (size_t i = 0; i < views.size() && !ok; i++)
+                for (size_t k = 0; k < views[i].size() && !ok; k += 2) {
                     const View &v = views[i][k];
-                    const double dx = at_[0] - v.eye[0], dy = at_[1] - v.eye[1], dz = at_[2] - v.eye[2];
+                    const double dx = q.at[0] - v.eye[0], dy = q.at[1] - v.eye[1], dz = q.at[2] - v.eye[2];
                     const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    if (dist > 50 || dist < 0.5) continue;
+                    if (dist > 150 || dist < 0.3) continue;
+                    if (std::fabs(dx * q.n[0] + dy * q.n[1] + dz * q.n[2]) < dist * 0.05) continue;   // (seen edge-on)
                     const double yaw = std::atan2(dy, dx) * 180 / kPi, pitch = std::asin(dz / dist) * 180 / kPi;
                     if (std::fabs(std::fmod(yaw - v.yaw + 540.0, 360.0) - 180.0) > v.fov / 2) continue;
                     if (std::fabs(pitch - v.pitch) > v.fov * 0.375) continue;
-                    if (w.sees(v.eye, short_of(v.eye, at_), true)) seen = true;
+                    if (through(v.eye, q.at)) ok = true;
                 }
-            if (seen) shown++;
+            if (ok) { seen += q.area; ninth_seen[q.ninth] += q.area; }
         }
-        if (total >= 5) {
-            snprintf(b, sizeof b, "Shows %d of the level's %d scenery objects%s.", shown, total,
-                     shown * 3 < total ? ": most of its scenery is never shown" : "");
+        if (total > 0) {
+            const int pct = (int)std::lround(100.0 * seen / total);
+            static const char *where[9] = {"south-west", "south", "south-east", "west", "middle", "east", "north-west", "north", "north-east"};
+            std::string never;
+            int nn = 0;
+            for (int g = 0; g < 9; g++)
+                if (ninth_all[g] > total * 0.05 && ninth_seen[g] < ninth_all[g] * 0.1) never += std::string(nn++ ? ", " : "") + where[g];
+            snprintf(b, sizeof b, "Shows about %d%% of what players see of the level%s%s%s.", pct,
+                     pct < 40 ? ": much of it is never on screen" : "",
+                     nn ? "; never the " : "", nn ? (never + " of the map (seen from above, +x east, +y north)").c_str() : "");
             out.push_back(b);
         }
     }

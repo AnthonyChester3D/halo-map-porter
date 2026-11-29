@@ -103,7 +103,7 @@ std::string trouble(const lshade::Preview &p, const Shot &s);
 // The QC audit of a whole flythrough, before someone looks at it (the Level window's showcase): what makes one dull or
 // odd. Each line one finding, for people: a shot that spins fast or turns round and round, one that drags on, the same
 // kind of shot over and over or two shots showing the same place, the camera flying through a vehicle's spawn, and how
-// much of the level's scenery any shot shows. Empty: nothing found.
+// much of the level any shot shows (its surfaces, by area) and which parts never. Empty: nothing found.
 std::vector<std::string> audit(const lshade::Preview &p, const Showcase &s);
 
 }   // namespace showcase

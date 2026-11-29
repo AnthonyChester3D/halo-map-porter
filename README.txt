@@ -2706,6 +2706,12 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.221:
+  - The showcase audit's "scenery" line is now how much of the level a
+    flythrough shows: of the level's surfaces a player can see from
+    where they play (spawns, items, flags, vehicles), the share any
+    shot has on screen, and which ninths of the map (a 3 x 3 grid seen
+    from above) no shot ever shows.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the
