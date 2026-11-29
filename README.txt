@@ -2706,6 +2706,22 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.227:
+  - Vehicles' collision far denser than Bungie's (a part over 300
+    surfaces) is made again Bungie's way, a few convex pieces just
+    outside it, on every map, Perfect Conversion included (the link's
+    pair check allows it and notes it). A Wasp's 2,944 surfaces froze
+    the Xbox for up to a second when anything gathered them (a bot
+    getting out): its hull's 2,680 are now 90 in 9 pieces, within about
+    30 cm of before. "Xbox collision" in the log lists them.
+  - Scenery whose bounding radius reaches far past the object
+    (Zanzibar Classic's palms 22, its big rock 222) is fitted to the
+    object: its model's vertices (all of them), collision and markers,
+    plus a little. The game culls, lists and collision-tests scenery by
+    it, so every vehicle near them paid for it each tick. Left as made:
+    scenery with attachments or widgets, Bungie's own tags, and radii not
+    much bigger than the object. "[scenery]" in the log lists them.
+
 From 1.226:
   - Numeric shaders (ammo counter digits) whose first map has no
     bitmap, or one with no images, aren't numeric in the Xbox map: the

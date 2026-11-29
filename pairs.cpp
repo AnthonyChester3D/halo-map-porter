@@ -14,6 +14,17 @@ namespace pairs {
 
 static bool g_cluster_changes = false;   // (allow_cluster_changes)
 void allow_cluster_changes(bool on) { g_cluster_changes = on; }
+static std::set<std::string> g_reshaped_collision, g_fitted_radii;   // (allow_reshaped: tag keys, as compare's)
+static std::string pair_key(std::string t) {
+    for (auto &c : t) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
+    return t;
+}
+void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii) {
+    g_reshaped_collision.clear();
+    g_fitted_radii.clear();
+    for (auto &t : collision) g_reshaped_collision.insert(pair_key(t));
+    for (auto &t : radii) g_fitted_radii.insert(pair_key(t));
+}
 namespace {
 namespace fs = std::filesystem;
 
@@ -624,6 +635,17 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
                 d.ce += " (past the 30 the engine plays)";
                 note = true;
             }
+        }
+        // Made lighter or fitted on purpose for the Xbox's speed (allow_reshaped): a vehicle's collision, noted once;
+        // a scenery object's bounding radius.
+        if (g == "model_collision_geometry" && g_reshaped_collision.count(pair_key(tag)) && under(gk, "nodes")) {
+            if (std::none_of(r.notes.begin(), r.notes.end(), [&](const Diff &x) { return x.tag == tag && x.field == "nodes[].bsps"; }))
+                r.notes.push_back({c, tag, "nodes[].bsps", "its collision as made", "made lighter for the Xbox (a dense vehicle's)"});
+            continue;
+        }
+        if (object_group(g) && gk == "bounding_radius" && g_fitted_radii.count(pair_key(tag))) {
+            d.xbox += " (fitted to the object)";
+            note = true;
         }
         // A collision edge's side with no surface (past the ones there are) given its other side's (Invader won't build
         // it otherwise): the same edge between the same faces.

@@ -3,6 +3,7 @@
 // (invader-extract), matched by path and group (gbxmodel and model are one group, and so are all the shader classes).
 #pragma once
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,10 @@ bool look_or_sound_group(const std::string &ext);
 // The level's clusters made fewer on purpose (Config::xbox_merge_clusters): its leaves' clusters, its clusters and
 // portals aren't compared (noted under the allowed differences instead).
 void allow_cluster_changes(bool on);
+// Tags the conversion changed on purpose for the Xbox's speed (tag paths, "vehicles/wasp/wasp.model_collision_geometry"):
+// vehicles' collision made lighter (Config::xbox_vehicle_collision) and scenery's bounding radius fitted to the object.
+// Their differences are noted, not counted.
+void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii);
 Result check(const std::string &ce_dir, const std::string &xbox_dir);
 
 // A readable report: a summary per check, then each difference (at most `per_tag` lines for one tag).

@@ -93,6 +93,9 @@ struct Config {
     // details filled over, nothing thin. 0 as made; 1 when one costs more than Bungie's densest (about 130,000 steps of
     // a biped's collision test); 2 harder (90,000). The window sets it with the heavy-models choice (its 3: 2).
     int xbox_collision = 1;
+    // Vehicles' collision far denser than Bungie's (over 300 surfaces a part) made again Bungie's way, Perfect
+    // Conversion too: one gather near a dense vehicle (a Wasp's 2,944 surfaces) froze the Xbox for up to a second.
+    bool xbox_vehicle_collision = true;
     // Give a level made without portals (one cluster: everything in view is drawn, walls or not) clusters and portals
     // at its doorways and corridors (portals.hpp), when that cuts what the Xbox draws.
     bool xbox_add_portals = true;

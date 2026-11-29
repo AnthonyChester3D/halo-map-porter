@@ -568,6 +568,8 @@ struct Job {
         ModelPreview made, now;          // its collision drawn as made, as converted
     };
     std::vector<CollisionChange> collision_changes;
+    std::set<std::string> reshaped_collision;   // vehicles' collision made lighter (the pair check allows it)
+    std::set<std::string> fitted_radii;         // objects' bounding radius fitted (the pair check allows it)
     // What merge_map_globals added to the Xbox's HUD lists from the map's, for trim_pickup_extras to keep only what
     // the map's weapons, items and vehicles still use: the map's lists now used (item_message_text and
     // alternate_icon_text: tag paths, "" none) and how many entries the Xbox's own have; the icon sheet made from the
@@ -2573,6 +2575,7 @@ static std::string texture_breakdown(Job &job, const XboxMemoryUse &use) {
 void convert_bc7_textures(Job &job);
 void xbox_content_passes(Job &job);
 static void fix_numeric_shaders(Job &job);
+static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps);
 void reorder_multipurpose_maps(Job &job, const std::vector<std::string> &deps);
 std::map<std::string, bool> level_bump_maps(Job &job, const std::vector<std::string> &deps);
 std::vector<std::string> tag_dependencies(Job &job, const std::string &tag, bool recursive);
@@ -8618,7 +8621,9 @@ static ModelPreview collision_drawing(const std::vector<coll::NodeBsps> &nodes, 
 
 static void xbox_collision(Job &job, const std::vector<std::string> &deps) {
     const int level = job.cfg.xbox_collision;
-    if (level <= 0 || job.analysis) return;
+    // (Perfect Conversion: its collision as made, but for dense vehicles' (Config::xbox_vehicle_collision))
+    const bool vehicles_only = level <= 0;
+    if ((vehicles_only && !job.cfg.xbox_vehicle_collision) || job.analysis) return;
     const long budget = level >= 2 ? 90000 : 130000, bungie = 115000;   // (Bungie's densest MP scenery: about 115,000)
     struct Use { bool placed = true, vehicle = true, biped = false, item = false; std::set<std::string> models; std::string name; };
     std::map<std::string, Use> uses;   // collision model -> what uses it
@@ -8682,6 +8687,8 @@ static void xbox_collision(Job &job, const std::vector<std::string> &deps) {
     for (auto &[cm, use] : uses) {
         if (!use.vehicle && !(use.biped && !use.item)) continue;   // (a weapon's or item's too)
         const bool character = !use.vehicle;
+        const bool vehicle = use.vehicle && !use.placed && !use.biped;   // (only vehicles use it)
+        if (vehicles_only && !vehicle) continue;
         fs::path own = job.owner(cm);
         if (own.empty() || own == job.overlay) continue;
         tagfile::Tag t;
@@ -8703,7 +8710,7 @@ static void xbox_collision(Job &job, const std::vector<std::string> &deps) {
         };
         // Bungie's own, where it fits: the stock vehicle whose collision shares most of this one's parts' names, judged
         // against every model this collision is drawn with
-        {
+        if (!vehicles_only) {
             const Stock *best = nullptr;
             int best_shared = 0, with_bsps = 0;
             const std::vector<Stock> &pool = character ? stock_chars : stock;
@@ -8796,6 +8803,46 @@ static void xbox_collision(Job &job, const std::vector<std::string> &deps) {
                           ": " + std::to_string(before) + " surfaces now " + std::to_string(after) + ".";
                 }
             }
+        }
+        // A vehicle's still far denser than Bungie's (Warthog 202 surfaces, 47 at most a node; a Wasp's 2,944, 2,680 in
+        // one node): everything that touches it gathers the surfaces near it, and one gather near a Wasp fills the
+        // collision test's lists (256 spheres, cylinders and prisms): a bot getting out of one froze the Xbox for 0.4-1.1
+        // s a time. Each part over kVehicleSurfaces made again Bungie's way (coll::lighten: convex pieces on its own
+        // planes, just outside it), Perfect Conversion too (the shape within a few centimetres; the pair check allows it).
+        if (vehicle) {
+            const size_t kVehicleSurfaces = 300;
+            size_t s0 = 0, s1 = 0;
+            int pieces = 0;
+            double moved = 0;
+            std::vector<std::string> parts_left;
+            for (size_t i = 0; i < nodes.size(); i++)
+                for (size_t j = 0; j < nodes[i].bsps.size(); j++) {
+                    const coll::Bsp &b = nodes[i].bsps[j];
+                    if (b.surfaces.size() <= kVehicleSurfaces) continue;
+                    coll::Bsp o;
+                    coll::Lightened r = coll::lighten(b, budget, o, kVehicleSurfaces);
+                    if (!r.changed || o.surfaces.size() >= b.surfaces.size()) {
+                        parts_left.push_back(nodes[i].name + " (" + std::to_string(b.surfaces.size()) + " surfaces; " +
+                                             (r.why.empty() ? "no lighter" : r.why) + ")");
+                        continue;
+                    }
+                    if (!write(i, j, o)) continue;
+                    s0 += r.surfaces_before;
+                    s1 += r.surfaces_after;
+                    pieces += r.pieces;
+                    moved = std::max(moved, r.moved);
+                }
+            if (s0) {
+                job.reshaped_collision.insert(cm);
+                char cmv[32];
+                snprintf(cmv, sizeof cmv, "%.0f cm", moved * 304.8);
+                done.push_back(name + " (vehicle: " + std::to_string(s0) + " surfaces now " + std::to_string(s1) +
+                               (pieces ? " in " + std::to_string(pieces) + " pieces, within " + std::string(cmv) + " of before" : " in a leaner BSP") +
+                               ")");
+                how += std::string(how.empty() ? "" : " ") + "Made again Bungie's way: " + std::to_string(s0) + " surfaces now " +
+                       std::to_string(s1) + (pieces ? " in " + std::to_string(pieces) + " pieces, within " + std::string(cmv) + " of before" : "") + ".";
+            }
+            for (auto &l : parts_left) left.push_back(name + " " + l);
         }
         // still too dense for bipeds: made again (scenery and machines)
         if (use.placed) {
@@ -9002,6 +9049,133 @@ static void fix_numeric_shaders(Job &job) {
              "check does the same): " + list);
 }
 
+// Scenery whose bounding radius (the sphere the game culls it by, lists it in clusters by and tests collision against)
+// reaches far past the object: Zanzibar Classic's palms and debris 22 world units, its windmill, generator and big rock
+// 222; on Zanzibar every vehicle's mass points fully test ~15 scenery objects nowhere near them, each tick. Fitted to
+// what the object is: its model's vertices (every geometry, every permutation), its collision and its markers, around
+// its bounding offset, plus a little. An animated object's parts can turn about their joints, so each vertex counts as
+// far as its chain of joints could carry it. Left as made: objects with attachments or widgets (lights, effects, flags
+// that reach out past the model), Bungie's own tags (some stock radii are big on purpose), and radii not much bigger
+// (a radius more than twice the fit and over a world unit past it is fitted). Gameplay is the same: nothing the
+// object can touch lies outside the fitted sphere.
+static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps) {
+    if (job.analysis) return;
+    std::vector<std::string> fitted;
+    double saved_most = 0;
+    std::string most;
+    for (const std::string &dep : deps) {
+        if (!has_suffix(dep, ".scenery")) continue;
+        if (!job.overlay.empty() && fs::exists(job.overlay / from_u8(dep))) continue;   // (Bungie's)
+        const fs::path own = job.owner(dep);
+        tagfile::Tag ot;
+        if (own.empty() || !ot.load(own / from_u8(dep))) continue;
+        const double old_r = ot.root().num("bounding radius");
+        if (old_r <= 1) continue;
+        if (ot.root().block("attachments").size() || ot.root().block("widgets").size()) continue;
+        const std::string model = ot.root().ref("model"), cm = ot.root().ref("collision model");
+        if (model.empty()) continue;
+        const bool animated = !ot.root().ref("animation graph").empty();
+        const double c[3] = {ot.root().num("bounding offset", 0), ot.root().num("bounding offset", 1), ot.root().num("bounding offset", 2)};
+        tagfile::Tag mt;
+        const fs::path mo = job.owner(model);
+        coll::Rig rig;
+        if (mo.empty() || !mt.load(mo / from_u8(model)) || !coll::read_rig(mt.root(), rig)) continue;
+        const tagfile::Block nodes = mt.root().block("nodes");
+        const size_t N = rig.world.size();
+        // how far each joint could be carried from the centre, whatever its parents turn
+        std::vector<double> chain(N, 0);
+        std::vector<std::array<double, 3>> at(N);
+        for (size_t i = 0; i < N; i++) {
+            at[i] = {rig.world[i][9], rig.world[i][10], rig.world[i][11]};
+            const int par = (int)nodes[i].num("parent node index");
+            if (par >= 0 && par < (int)i)
+                chain[i] = chain[(size_t)par] + std::hypot(at[i][0] - at[(size_t)par][0], at[i][1] - at[(size_t)par][1], at[i][2] - at[(size_t)par][2]);
+            else
+                chain[i] = std::hypot(at[i][0] - c[0], at[i][1] - c[1], at[i][2] - c[2]);
+        }
+        double reach = 0;
+        bool bad = false;
+        auto point = [&](const double p[3], int node) {   // (a point at rest, object space, moved by `node`)
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) { bad = true; return; }
+            double d = std::hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]);
+            if (animated && node >= 0 && (size_t)node < N)
+                d = std::max(d, chain[(size_t)node] + std::hypot(p[0] - at[(size_t)node][0], p[1] - at[(size_t)node][1], p[2] - at[(size_t)node][2]));
+            reach = std::max(reach, d);
+        };
+        // the model: every geometry's vertices (object space at rest), on their first node
+        const tagfile::Block geos = mt.root().block("geometries");
+        for (size_t g = 0; g < geos.size(); g++) {
+            const tagfile::Block parts = geos[g].block("parts");
+            for (size_t q = 0; q < parts.size(); q++) {
+                const tagfile::Block V = parts[q].block("uncompressed vertices");
+                for (size_t v = 0; v < V.size(); v++) {
+                    const double p[3] = {V[v].num("position", 0), V[v].num("position", 1), V[v].num("position", 2)};
+                    point(p, (int)V[v].num("node0 index"));
+                }
+            }
+        }
+        if (reach <= 0) continue;   // (no plain vertices to judge by: left as made)
+        auto placed = [&](int node, const double l[3], double out[3]) {
+            if (node < 0 || (size_t)node >= N) { out[0] = l[0]; out[1] = l[1]; out[2] = l[2]; return; }
+            const auto &m = rig.world[(size_t)node];
+            for (int k = 0; k < 3; k++) out[k] = m[k * 3] * l[0] + m[k * 3 + 1] * l[1] + m[k * 3 + 2] * l[2] + m[9 + k];
+        };
+        // its markers (node space)
+        const tagfile::Block regions = mt.root().block("regions");
+        for (size_t r = 0; r < regions.size(); r++) {
+            const tagfile::Block perms = regions[r].block("permutations");
+            for (size_t q = 0; q < perms.size(); q++) {
+                const tagfile::Block mk = perms[q].block("markers");
+                for (size_t k = 0; k < mk.size(); k++) {
+                    const double l[3] = {mk[k].num("translation", 0), mk[k].num("translation", 1), mk[k].num("translation", 2)};
+                    double p[3];
+                    const int nd = (int)mk[k].num("node index");
+                    placed(nd, l, p);
+                    point(p, nd);
+                }
+            }
+        }
+        // its collision (node space, its nodes by name)
+        if (!cm.empty()) {
+            tagfile::Tag ct;
+            const fs::path co = job.owner(cm);
+            if (co.empty() || !ct.load(co / from_u8(cm))) continue;
+            for (const coll::NodeBsps &n : coll::read_nodes(ct.root())) {
+                int nd = -1;
+                for (size_t i = 0; i < rig.names.size(); i++)
+                    if (rig.names[i] == n.name) nd = (int)i;
+                if (nd < 0 && !n.bsps.empty() && N > 1) { bad = true; break; }   // (a collision node the model doesn't have)
+                for (const coll::Bsp &b : n.bsps)
+                    for (const coll::Vertex &v : b.vertices) {
+                        double p[3];
+                        placed(nd, v.p, p);
+                        point(p, nd);
+                    }
+            }
+        }
+        if (bad) continue;
+        const double fit = reach * 1.05 + 0.05;
+        if (!(old_r > fit * 2 && old_r - fit > 1)) continue;
+        const fs::path ed = editable_owner(job, dep);
+        tagfile::EditTag w;
+        if (ed.empty() || !w.load(ed / from_u8(dep))) continue;
+        tagfile::set_num(w.root(), "bounding radius", fit);
+        if (!w.save(ed / from_u8(dep))) continue;
+        job.fitted_radii.insert(dep);
+        char b[64];
+        snprintf(b, sizeof b, " %.0f -> %.1f", old_r, fit);
+        fitted.push_back(fs::path(from_u8(dep)).stem().u8string() + b);
+        if (old_r - fit > saved_most) { saved_most = old_r - fit; most = fitted.back(); }
+    }
+    if (fitted.empty()) return;
+    std::string list = fitted[0];
+    for (size_t i = 1; i < fitted.size() && i < 10; i++) list += ", " + fitted[i];
+    if (fitted.size() > 10) list += " and " + std::to_string(fitted.size() - 10) + " more";
+    job.note("[scenery] fitted the bounding radius of " + std::to_string(fitted.size()) + " scenery object" + (fitted.size() == 1 ? "" : "s") +
+             " to what it is (its model, collision and markers; the game culls, lists and tests collision by it, so ones "
+             "reaching far past the object cost every vehicle and shot near them; world units): " + list);
+}
+
 void xbox_content_passes(Job &job) {
     if (job.cfg.xbox_lods_only) {   // (the LODs window only: the models as the conversion makes them, nothing else)
         auto deps = content_dependencies(job);
@@ -9090,6 +9264,7 @@ void xbox_content_passes(Job &job) {
         job.watch("the levels of detail");
         xbox_animations(job, deps);
         xbox_collision(job, deps);
+        fit_bounding_radii(job, deps);
         job.watch("the animations and collision");
     }
     xbox_lights(job, deps);
@@ -20936,6 +21111,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
         }
     }
     pairs::allow_cluster_changes(job.cfg.xbox_merge_clusters != 0);
+    pairs::allow_reshaped(job.reshaped_collision, job.fitted_radii);
     pairs::Result pr = pairs::check(u8(job.original), u8(xdir));
     fs::path reports = cfg.cache_dir / "reports";
     fs::create_directories(reports, ec);
