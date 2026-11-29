@@ -36,7 +36,14 @@ static fs::path g_tags;
 static fs::path find_tag(const std::string &t) {
     fs::path p = g_tags / fs::u8path(t);
     std::error_code ec;
-    return fs::exists(p, ec) ? p : fs::path();
+    if (fs::exists(p, ec)) return p;
+    // (a reference to a .model where the tags have the .gbxmodel, or the other way round: HEK tags of either game)
+    for (auto [a, b] : {std::pair<const char *, const char *>{".model", ".gbxmodel"}, {".gbxmodel", ".model"}})
+        if (t.size() > strlen(a) && t.compare(t.size() - strlen(a), strlen(a), a) == 0) {
+            fs::path q = g_tags / fs::u8path(t.substr(0, t.size() - strlen(a)) + b);
+            if (fs::exists(q, ec)) return q;
+        }
+    return fs::path();
 }
 
 // ---------------------------------------------------------------- a counting rasterizer
@@ -148,40 +155,84 @@ struct FoliageModel {
     bool foliage() const { return cards >= 24 && card_tris * 4 >= tris; }   // (lod.hpp Cards::foliage)
 };
 
-static bool texture_has_holes(const porter::ModelPreview::Texture &t) {
-    if (t.w <= 0 || t.h <= 0 || t.rgba.size() < (size_t)t.w * t.h * 4) return false;
-    size_t holes = 0, n = (size_t)t.w * t.h;
-    for (size_t i = 0; i < n; i++) holes += t.rgba[i * 4 + 3] < 128;
-    return holes * 20 >= n;   // (5% of it see-through or more)
+// A shader path without its extension, lower case, forward slashes (to match a model's shader references to the
+// preview's, which name them with their extensions).
+static std::string bare(std::string t) {
+    for (auto &c : t) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
+    const size_t d = t.rfind('.'), sl = t.rfind('/');
+    if (d != std::string::npos && (sl == std::string::npos || d > sl)) t.resize(d);
+    return t;
 }
 
-static bool load_model(const std::string &tag, FoliageModel &m) {
+// The model at each level of detail (each region's first permutation's geometry for it), its parts drawn cut out or
+// blended as the level preview has its shaders (lshade::read_model: alpha-tested shader_models whose base map has
+// see-through texels, and alpha-blended transparent shaders; added or multiplied glows aren't cards).
+static bool load_model(const std::string &tag, const lshade::Model &top, FoliageModel &m) {
     m.tag = tag;
     tagfile::Tag t;
     fs::path p = find_tag(tag);
     if (p.empty() || !t.load(p)) return false;
     const char *cf[5] = {"super high detail cutoff", "high detail cutoff", "medium detail cutoff", "low detail cutoff", "super low detail cutoff"};
     for (int k = 0; k < 5; k++) m.cutoff[k] = t.root().num(cf[k]);
-    int have = -1;
-    for (int k = 0; k < 5; k++) {
-        porter::ModelPreview mp;
-        if (!preview::build(tag, find_tag, mp, 16, k)) {
-            if (have >= 0) m.lod[k] = m.lod[have];
-            continue;
-        }
-        Lod &L = m.lod[k];
-        L.pos = mp.pos;
-        for (auto &part : mp.parts) {
-            const bool cut = part.texture >= 0 && (size_t)part.texture < mp.textures.size() && texture_has_holes(mp.textures[(size_t)part.texture]);
-            for (uint32_t i = part.first; i < part.first + part.count && (size_t)i * 3 + 2 < mp.tris.size(); i++)
-                for (int c = 0; c < 3; c++) (cut ? L.cut : L.opaque).push_back(mp.tris[(size_t)i * 3 + c]);
-            m.any_cut |= cut && part.count > 0;
-        }
-        have = k;
+    std::set<std::string> cut_shaders;
+    for (auto &part : top.parts) {
+        const bool blended = (part.flags & lshade::ModelPart::kSeeThrough) &&
+                             !(part.flags & (lshade::ModelPart::kAdd | lshade::ModelPart::kMultiply | lshade::ModelPart::kDoubleMultiply));
+        if (((part.flags & lshade::ModelPart::kCutout) || blended) && part.shader >= 0 && (size_t)part.shader < top.shaders.size())
+            cut_shaders.insert(bare(top.shaders[(size_t)part.shader]));
     }
-    if (have < 0) return false;
+    if (getenv("DEBUG"))
+        for (auto &part : top.parts)
+            fprintf(stderr, "DBG %s part %d tris flags %d texture %d shader %s\n", tag.c_str(), part.count, part.flags, part.texture,
+                    part.shader >= 0 && (size_t)part.shader < top.shaders.size() ? top.shaders[(size_t)part.shader].c_str() : "-");
+    const tagfile::Block geos = t.root().block("geometries"), regions = t.root().block("regions"), shaders = t.root().block("shaders");
+    std::vector<char> cut_of(shaders.size(), 0);
+    for (size_t i = 0; i < shaders.size(); i++) cut_of[i] = cut_shaders.count(bare(shaders[i].ref("shader"))) > 0;
+    const char *lf[5] = {"super high", "high", "medium", "low", "super low"};
+    for (int k = 0; k < 5; k++) {
+        Lod &L = m.lod[k];
+        std::vector<long long> used;
+        for (size_t r = 0; r < regions.size(); r++) {
+            const tagfile::Block perms = regions[r].block("permutations");
+            if (!perms.size()) continue;
+            const long long g = perms[0].integer(lf[k]);
+            if (g < 0 || g >= (long long)geos.size() || std::find(used.begin(), used.end(), g) != used.end()) continue;
+            used.push_back(g);
+            const tagfile::Block parts = geos[(size_t)g].block("parts");
+            for (size_t q = 0; q < parts.size(); q++) {
+                tagfile::Block V = parts[q].block("uncompressed vertices");
+                if (!V.size()) V = parts[q].block("compressed vertices");
+                const tagfile::Block T = parts[q].block("triangles");
+                const long long si = parts[q].integer("shader index");
+                const bool cut = si >= 0 && (size_t)si < cut_of.size() && cut_of[(size_t)si];
+                const uint32_t base = (uint32_t)(L.pos.size() / 3);
+                for (size_t v = 0; v < V.size(); v++)
+                    for (int c = 0; c < 3; c++) L.pos.push_back((float)V[v].num("position", c));
+                std::vector<int> st;   // (a triangle strip, three indices an element)
+                const char *f[3] = {"vertex0 index", "vertex1 index", "vertex2 index"};
+                for (size_t i = 0; i < T.size(); i++)
+                    for (int c = 0; c < 3; c++) {
+                        const int x = (int)T[i].num(f[c]);
+                        if (x != 0xFFFF && x >= 0) st.push_back(x);
+                    }
+                for (size_t i = 2; i < st.size(); i++) {
+                    int a = st[i - 2], b = st[i - 1], c = st[i];
+                    if (a == b || b == c || a == c || a >= (int)V.size() || b >= (int)V.size() || c >= (int)V.size()) continue;
+                    auto &dst = cut ? L.cut : L.opaque;
+                    dst.push_back(base + (uint32_t)a);
+                    dst.push_back(base + (uint32_t)b);
+                    dst.push_back(base + (uint32_t)c);
+                    m.any_cut |= cut;
+                }
+            }
+        }
+    }
+    int have = -1;
     for (int k = 0; k < 5; k++)
-        if (m.lod[k].pos.empty()) m.lod[k] = m.lod[have];   // (levels before the first it has)
+        if (!m.lod[k].pos.empty()) { have = k; break; }
+    if (have < 0) return false;
+    for (int k = 1; k < 5; k++)
+        if (m.lod[k].pos.empty()) m.lod[k] = m.lod[k - 1];   // (a level it doesn't have: the next more detailed)
     // its most detailed version's cards
     const Lod &T = m.lod[0];
     const size_t nt = T.cut.size() / 3;
@@ -281,6 +332,7 @@ int main(int argc, char **argv) {
         std::map<std::string, int> placed_here;   // model -> objects placed (each BSP counts its own)
         int bsp_count = 0, level_cut_tris = 0;
         for (size_t b = 0; b < bsps.size(); b++) {
+            if (getenv("BSP") && (int)b != atoi(getenv("BSP"))) continue;
             const std::string bsp = bsps[b].ref("structure bsp");
             if (bsp.empty() || find_tag(bsp).empty()) continue;
             lshade::Analysis a;
@@ -292,7 +344,7 @@ int main(int argc, char **argv) {
             }
             bsp_count++;
             // the objects' models with cut-out parts
-            struct Placed { FoliageModel *m; double p[3], ax[3][3], radius; bool cut; };
+            struct Placed { FoliageModel *m; double p[3], ax[3][3], radius; bool cut, scenery; };
             std::vector<Placed> placed;
             for (auto &o : p.objects) {
                 if (o.model < 0 || (size_t)o.model >= p.models.size()) continue;
@@ -300,7 +352,7 @@ int main(int argc, char **argv) {
                 auto it = models.find(mt);
                 if (it == models.end()) {
                     FoliageModel fm;
-                    if (!load_model(mt, fm)) fm.tag = mt;
+                    if (!load_model(mt, p.models[(size_t)o.model], fm)) fm.tag = mt;
                     it = models.emplace(mt, std::move(fm)).first;
                 }
                 double r = 0;
@@ -313,11 +365,12 @@ int main(int argc, char **argv) {
                         radius_of[o.tag] = r;
                     } else r = ri->second;
                 }
-                Placed pl{&it->second, {o.p[0], o.p[1], o.p[2]}, {}, r, it->second.any_cut};
+                const bool scen = o.kind <= lshade::Object::kLightFixture;   // (scenery and devices: not vehicles, weapons, items)
+                Placed pl{&it->second, {o.p[0], o.p[1], o.p[2]}, {}, r, it->second.any_cut, scen};
                 for (int i = 0; i < 3; i++)
                     for (int j = 0; j < 3; j++) pl.ax[i][j] = o.axes[i][j];
                 placed.push_back(pl);
-                if (it->second.any_cut && it->second.foliage()) placed_here[mt]++;
+                if (it->second.any_cut && it->second.foliage() && scen) placed_here[mt]++;
             }
             // the level's own cut-out surfaces
             std::vector<char> level_cut(p.triangles.size(), 0);
@@ -326,7 +379,9 @@ int main(int argc, char **argv) {
                 if (mi >= 0 && (size_t)mi < p.materials.size() && p.materials[(size_t)mi].cutout >= 0) { level_cut[i] = 1; level_cut_tris++; }
             }
             const int W = 320, H = 240;   // (counted at a quarter of 640x480's pixels: x4)
-            for (auto &sv : p.views) {
+            const int step = getenv("STEP") ? std::max(1, atoi(getenv("STEP"))) : 1;
+            for (size_t vi = 0; vi < p.views.size(); vi += (size_t)step) {
+                const auto &sv = p.views[vi];
                 const double eye[3] = {sv.eye[0], sv.eye[1], sv.eye[2]};
                 Cam cam(eye, sv.yaw, W, H);
                 const std::array<double, 3> e3 = {eye[0], eye[1], eye[2]};
@@ -373,7 +428,7 @@ int main(int argc, char **argv) {
                     const Placed &pl = placed[k];
                     if (!pl.cut || lod_of[k] < 0) continue;
                     const Lod &L = pl.m->lod[lod_of[k]];
-                    const bool fol = pl.m->foliage();
+                    const bool fol = pl.m->foliage() && pl.scenery;
                     long n = 0;
                     for (size_t i = 0; i + 2 < L.cut.size(); i += 3) {
                         double a[3], b[3], c[3];

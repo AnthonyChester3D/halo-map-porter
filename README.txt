@@ -2706,6 +2706,14 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.230:
+  - The Xbox tab's "Showcase..." opens at once on a map converted
+    already: on the level its last conversion measured, instead of
+    measuring the map again (which prepares the whole map for the Xbox
+    first). Conversions now note which map each level file came from;
+    for ones from before, the file named for the map's scenario,
+    written just before its latest Xbox map, is used.
+
 From 1.229:
   - A "Vanilla Gameplay" genre: suggested for a map whose weapons,
     vehicles and multiplayer character are all Halo's own (the PC's

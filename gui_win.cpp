@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.229"
+#define HMP_VERSION L"1.230"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -1785,6 +1785,8 @@ static std::string shaders_key(const Config &cfg, const fs::path &in) {
 
 static void write_qc(const fs::path &in, const fs::path &folder);
 static fs::path latest_output_folder(const fs::path &in);
+static void remember_level(const fs::path &in, const fs::path &lsh);
+static fs::path level_made_from(const fs::path &in);
 // The folder the Xbox map goes in (its showcase.txt goes beside its info.txt there): the Convert tab's output's, or
 // the Build tab's (with a map list of folders, its card's folder in it). Empty: none chosen.
 static fs::path xbox_map_folder() {
@@ -1879,9 +1881,33 @@ static void open_shaders(bool showcase_only = false) {
     std::string key = shaders_key(cfg, in);
     shadersui::Picks picks = load_shader_picks(in);
     picks.bots_auto = cfg.xbox_bot_nodes;
+    // The Showcase window on a map converted already: the level its conversion measured, at once (the flythrough
+    // needs the level and its objects, not the shaders measured again with the options now).
+    fs::path converted;
+    if (showcase_only) converted = level_made_from(in);
+    if (!converted.empty()) key += "|from the conversion";
     bool ok = shadersui::edit(
         g_wnd, (showcase_only ? L"Showcase - " : L"Level - ") + in.filename().wstring(), key,
-        [cfg, in, game](fs::path &file, std::string &error, const std::function<void(const std::string &)> &log) {
+        [cfg, in, game, converted](fs::path &file, std::string &error, const std::function<void(const std::string &)> &log) {
+            if (!converted.empty()) {
+                // (a copy: the window keeps its own; the waypoints' files beside it go too)
+                std::error_code ec;
+                const fs::path dir = cfg.cache_dir / "shaders";
+                fs::create_directories(dir, ec);
+                const fs::path to = dir / (converted.stem().wstring() + L" (showcase).lsh");
+                bool copied = fs::copy_file(converted, to, fs::copy_options::overwrite_existing, ec);
+                for (const wchar_t *x : {L".bots", L".bots.scenario_structure_bsp"}) {
+                    fs::path a = converted, b = to;
+                    a += x;
+                    b += x;
+                    if (fs::exists(a, ec)) fs::copy_file(a, b, fs::copy_options::overwrite_existing, ec);
+                }
+                if (copied) {
+                    log("The level as its last conversion measured it.");
+                    file = to;
+                    return true;
+                }
+            }
             return analyze_level_shaders(cfg, in, game, file, error, [log](const std::string &l) { log(l); });
         },
         picks,
@@ -2420,6 +2446,7 @@ static void start_convert(bool again = false) {
         if (r.ok && to == Game::Xbox) {
             clear_previous_output(layout, in, placed, !r.link.empty(), post_log);
             remember_conversion(in, placed);
+            remember_level(in, r.shaders);
         }
         finish(r, std::string("Converted to ") + game_name(to), keys);
     }).detach();
@@ -3273,6 +3300,55 @@ static void remember_conversion(const fs::path &in, const fs::path &out) {
     }
     write_qc(in, out.parent_path());
 }
+// Which map each level file a conversion leaves (levels\<scenario>.lsh, the Level window's) was made from: the
+// Showcase window opens on it at once instead of measuring the map again ("input\tlevel file", newest last; a file
+// another map's conversion wrote over since is that map's).
+static fs::path made_from_file() { return appdata_dir(CSIDL_LOCAL_APPDATA) / L"levels" / L"made_from.txt"; }
+static void remember_level(const fs::path &in, const fs::path &lsh) {
+    if (lsh.empty()) return;
+    std::lock_guard<std::mutex> g(g_history_lock);
+    std::ofstream f(made_from_file(), std::ios::binary | std::ios::app);
+    f << N(in.wstring()) << '\t' << N(lsh.wstring()) << '\n';
+}
+static fs::path level_made_from(const fs::path &in) {
+    std::unique_lock<std::mutex> g(g_history_lock);
+    std::ifstream f(made_from_file(), std::ios::binary);
+    const std::wstring key = lower(in.wstring());
+    fs::path mine;
+    std::map<std::wstring, std::wstring> last_input;   // level file -> the map that wrote it last
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        const size_t tab = l.find('\t');
+        if (tab == std::string::npos) continue;
+        const std::wstring i = lower(W(l.substr(0, tab))), file = W(l.substr(tab + 1));
+        last_input[lower(file)] = i;
+        if (i == key) mine = fs::path(file);
+    }
+    g.unlock();   // (latest_output_folder takes it)
+    std::error_code ec;
+    if (!mine.empty() && last_input[lower(mine.wstring())] != key) return {};   // (another map's conversion wrote over it)
+    if (mine.empty()) {
+        // (a conversion from before the record: the file named for the map's scenario, as its header names it,
+        // written in the half hour before its latest Xbox map, and no other map's recorded since)
+        char name[33] = {};
+        std::ifstream m(in, std::ios::binary);
+        if (!m.seekg(0x20) || !m.read(name, 32)) return {};
+        if (!name[0]) return {};
+        for (const char *c = name; *c; c++)
+            if ((unsigned char)*c < 0x20 || strchr("\\/:*?\"<>|", *c)) return {};
+        mine = appdata_dir(CSIDL_LOCAL_APPDATA) / L"levels" / (W(name) + L".lsh");
+        if (last_input.count(lower(mine.wstring()))) return {};
+        const fs::path out_dir = latest_output_folder(in);
+        fs::file_time_type newest{};
+        for (auto &e : fs::directory_iterator(out_dir, ec))
+            if (lower(e.path().extension().wstring()) == L".map") newest = std::max(newest, e.last_write_time(ec));
+        const auto made = fs::last_write_time(mine, ec);
+        if (ec || newest == fs::file_time_type{} || made > newest || newest - made > std::chrono::minutes(30)) return {};
+    }
+    if (!fs::is_regular_file(mine, ec)) return {};
+    if (fs::last_write_time(mine, ec) < fs::last_write_time(in, ec)) return {};   // (the map changed since)
+    return mine;
+}
 
 // The maps converted for the Xbox before: the app's record of them (from this version on), then the maps whose map
 // card (Halo Universal XBE map folders) or report names an Xbox output, found among the maps in your Custom Edition
@@ -4096,6 +4172,7 @@ static void open_batch() {
                     j.out = place_conversion(layout, j.in, j.out, r, where, log);
                     clear_previous_output(layout, j.in, j.out, !r.link.empty(), log);
                     remember_conversion(j.in, j.out);
+                    remember_level(j.in, r.shaders);
                     if (!r.link.empty()) { linked++; st = L"Done, linked"; }
                     else if (j.cfg.xbox_perfect && !r.pair_check.empty()) st = L"Done, not linked: see its pair check";
                     else if (!j.cfg.xbox_perfect && map_is_campaign(j.in)) st = L"Done (a campaign level: not linked)";
