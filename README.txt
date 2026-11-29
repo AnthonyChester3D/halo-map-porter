@@ -2706,6 +2706,13 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.229:
+  - A "Vanilla Gameplay" genre: suggested for a map whose weapons,
+    vehicles and multiplayer character are all Halo's own (the PC's
+    flamethrower, fuel rod, rocket Warthog and the rest count as
+    Halo's). Like the other suggestions, only on a card with no genres
+    yet; it's in the map card's Genres menu and the default genres list.
+
 From 1.228:
   - The bounding radius fit covers devices too (machines, controls,
     light fixtures): Zanzibar Classic's windmill 222 -> 14.4, its

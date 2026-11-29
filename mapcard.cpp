@@ -376,8 +376,8 @@ bool save_card(const fs::path &dir, const Card &c) {
 }
 
 // ---------------------------------------------------------------- the map browser's lines (Halo Universal XBE build 20)
-const char *const kDefaultGenres[7] = {"Competitive", "Casual", "Memes", "Artistic", "Custom vehicles", "Custom weapons",
-                                       "Total conversions"};
+const char *const kDefaultGenres[8] = {"Competitive", "Casual", "Memes", "Artistic", "Custom vehicles", "Custom weapons",
+                                       "Total conversions", "Vanilla Gameplay"};
 bool is_edited(const Card &c, const char *field) {
     std::istringstream ss(c.edited);
     std::string w;

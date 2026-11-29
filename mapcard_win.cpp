@@ -765,14 +765,14 @@ static LRESULT CALLBACK editor_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 return false;
             };
             HMENU m = CreatePopupMenu();
-            for (int k = 0; k < 7; k++)
+            for (int k = 0; k < (int)std::size(kDefaultGenres); k++)
                 AppendMenuW(m, MF_STRING | (has(E->card.genres, kDefaultGenres[k], nullptr, nullptr) ? MF_CHECKED : 0),
                             kGenreMenu + k, W(kDefaultGenres[k]).c_str());
             RECT r;
             GetWindowRect((HWND)lp, &r);
             int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, r.right, r.bottom, 0, h, nullptr);
             DestroyMenu(m);
-            if (pick >= kGenreMenu && pick < kGenreMenu + 7) {
+            if (pick >= kGenreMenu && pick < kGenreMenu + (int)std::size(kDefaultGenres)) {
                 std::string g = kDefaultGenres[pick - kGenreMenu], v = E->card.genres;
                 size_t at, len;
                 if (has(v, g, &at, &len)) v.erase(at, len);

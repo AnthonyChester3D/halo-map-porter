@@ -61,7 +61,7 @@ bool desc_players(const std::string &desc, int &lo, int &hi);
 std::string apply_analysis(Card &c, const std::string &gametypes, int pmin, int pmax, const std::vector<std::string> &genres,
                            const std::string &players_why = "");
 // The genres the Xbox starts with when maps\genres.txt doesn't list its own.
-extern const char *const kDefaultGenres[7];
+extern const char *const kDefaultGenres[8];
 struct Image { int w = 0, h = 0; std::vector<uint8_t> rgba; };
 struct Crop { double cw, ch, cx, cy, z, zmin; };   // crop window in image pixels
 

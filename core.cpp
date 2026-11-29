@@ -22879,6 +22879,12 @@ bool analyze_map_traits(const Config &cfg, const fs::path &map, MapTraits &t, st
         why.push_back(!t.character.empty() ? "its own multiplayer character (" + t.character + ")"
                                            : "hardly any of Halo's weapons");
     }
+    // Halo's own sandbox: only Halo's weapons, vehicles and character (the PC's flamethrower, fuel rod, rocket Warthog
+    // and the rest among them).
+    if (t.custom_vehicles.empty() && t.custom_weapons.empty() && t.character.empty()) {
+        t.genres.push_back("Vanilla Gameplay");
+        why.push_back("only Halo's own weapons, vehicles and character");
+    }
     for (size_t i = 0; i < why.size(); i++) t.why_genres += (i ? "; " : "") + why[i];
     fs::remove_all(dir, ec);
     return true;
