@@ -2706,6 +2706,15 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.225:
+  - Recorded animations (cutscene recordings) whose weapon index is no
+    weapon are fixed for the Xbox: MCC's Sapien writes -256 (00 ff) in
+    some recordings' first unit control, which MCC reads as none but
+    the Xbox hands to the unit as its weapon slot and crashes (Crash
+    Site, ~5 s after its intro). Any index outside -1..3, there or in a
+    weapon index event, becomes -1 (none). The log says which
+    recordings ("[recordings]"). Perfect Conversion too.
+
 From 1.224:
   - A pack's earlier shared file goes when the pack is stored again,
     whichever way its name was spelled: the Packs tab writes "H3_CE",

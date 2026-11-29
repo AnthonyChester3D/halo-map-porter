@@ -2423,6 +2423,7 @@ static void pin_encounter_bsps(Job &job, const fs::path &xsrc);
 static void settle_boat_physics(Job &job, const fs::path &xsrc);
 void bot_route_points(Job &job, const fs::path &xsrc);
 void trim_machines(Job &job, const fs::path &xsrc);
+void fix_recorded_weapon_indexes(Job &job, const fs::path &xsrc);
 bool drop_kept_vehicles(Job &job);
 static void perfect_keep_gameplay(Job &job);
 static void perfect_link(Job &job, const fs::path &output, const std::string &stem, Result &r);
@@ -17187,6 +17188,7 @@ bool prepare_for_xbox(Job &job, std::string &err) {
         fix_kept_weapons(job, xsrc);
     }
     correct_xbox_tagset(job);
+    fix_recorded_weapon_indexes(job, xsrc);   // (a crash, so Perfect Conversion too: what the weapon index was is no weapon)
     if (!perfect) {
         trim_unobtainable(job, xsrc);
         trim_machines(job, xsrc);
@@ -18989,6 +18991,65 @@ void bot_route_points(Job &job, const fs::path &xsrc) {
 //    the scenery's too (scenery_new: like a machine, shadowless; the object's own random constant and other inputs
 //    the same), and scenery skips the device's and the dynamic lights' work every tick. A machine kind with
 //    other placements keeps them. Precipice's 42 holo panels are machines like this.
+// Recorded animations (cutscene recordings: a unit's controls replayed tick by tick) whose weapon index isn't a weapon:
+// Crash Site's (MCC's Sapien, unit control data version 4) start with 00 ff, -256, where Bungie's have ff ff (-1, none).
+// MCC takes it as none; the Xbox hands it to the unit as its weapon slot and reads a weapon 1 KB before the unit, and
+// crashes as the recording plays. Each one outside -1..3 is -1: the stream's first unit control (bytes 4-5) and each
+// weapon index event in it (event type 5, 2 bytes). The stream: the unit control (52 bytes, + 4, 2 and 2 for data
+// versions 2, 3 and 4: Bungie's b30 recordings walk to their end event exactly so), 12 bytes of facing, aiming and looking, then events: a byte (its time delta's size in the low 2
+// bits: 0 or 1 is none, 2 a byte, 3 two; its type in the high 6), then the type's data, to the end event (type 1).
+void fix_recorded_weapon_indexes(Job &job, const fs::path &xsrc) {
+    const std::string scen = job.scenario + ".scenario";
+    std::vector<fs::path> copies;   // the scenario's copies: the fixes' (which the build uses) and the prepared one
+    for (const fs::path &d : {job.fixes, xsrc})
+        if (!d.empty() && fs::exists(d / from_u8(scen))) copies.push_back(d / from_u8(scen));
+    static const int sizes[23] = {0, 0, 1, 1, 2, 2, 8, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4};
+    std::vector<std::string> fixed;
+    for (size_t c = 0; c < copies.size(); c++) {
+        tagfile::EditTag sc;
+        if (!sc.load(copies[c])) continue;
+        std::vector<tagfile::TagNode> *ra = tagfile::block(sc.root(), "recorded animations");
+        if (!ra) continue;
+        bool changed = false;
+        for (auto &a : *ra) {
+            std::string *st = tagfile::data(a, "recorded animation event stream");
+            if (!st) continue;
+            std::string &b = *st;
+            const int ucv = (int)tagfile::get_num(a, "unit control data version");
+            const size_t control = 52 + (ucv >= 2 ? 4 : 0) + (ucv >= 3 ? 2 : 0) + (ucv >= 4 ? 2 : 0);
+            int n = 0;
+            auto fix_at = [&](size_t at) {
+                const short w = (short)((unsigned char)b[at] | (unsigned char)b[at + 1] << 8);
+                if (w >= -1 && w <= 3) return;
+                b[at] = b[at + 1] = (char)0xff;
+                n++;
+            };
+            if (b.size() < control + 12) continue;
+            fix_at(4);
+            if ((int)tagfile::get_num(a, "version") == 4)   // (the events of the stream format the Xbox plays from version 4)
+                for (size_t at = control + 12; at < b.size();) {
+                    const unsigned char h = (unsigned char)b[at];
+                    const int type = h >> 2, td = h & 3;
+                    at += td == 2 ? 2 : td == 3 ? 3 : 1;
+                    if (type == 1 || type >= 23 || at + sizes[type] > b.size()) break;
+                    if (type == 5) fix_at(at);
+                    at += sizes[type];
+                }
+            if (n) {
+                changed = true;
+                if (c == 0) fixed.push_back(tagfile::get_str(a, "name") + (n > 1 ? " (" + std::to_string(n) + ")" : ""));
+            }
+        }
+        if (changed) sc.save(copies[c]);
+    }
+    if (fixed.empty()) return;
+    std::string list = fixed[0];
+    for (size_t i = 1; i < fixed.size() && i < 12; i++) list += ", " + fixed[i];
+    if (fixed.size() > 12) list += " and " + std::to_string(fixed.size() - 12) + " more";
+    job.note("[recordings] " + std::to_string(fixed.size()) + " recorded animation" + (fixed.size() == 1 ? "" : "s") +
+             " with a weapon index that's no weapon (MCC reads it as none; the Xbox crashes): none now, in " + list);
+}
+
 void trim_machines(Job &job, const fs::path &xsrc) {
     const std::string scen = job.scenario + ".scenario";
     auto file_of = [](std::string ref, const char *ext) {
