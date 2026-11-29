@@ -21,3 +21,6 @@ $CC -O2 -c stb_impl.c -o build/stb_impl.o
 $CXX -municode -mwindows -static -O2 -o HaloMapPorter.exe build/*.o build/app.res \
   -lcomctl32 -lcomdlg32 -lgdi32 -lole32 -lopengl32 -lshell32 -lurlmon -luuid -luxtheme
 echo "built HaloMapPorter.exe"
+# hmp_helper.exe: the release page's local helper (an MCP server the Claude desktop app runs; see hmp_helper.cpp)
+$CXX -std=c++17 -O2 -static -o hmp_helper.exe hmp_helper.cpp mapcard.cpp
+echo "built hmp_helper.exe"

@@ -2706,6 +2706,22 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.222:
+  - The H1U Map Releases page talks to Halo Map Porter through
+    hmp_helper.exe, a small local helper the Claude desktop app runs
+    for the page (registered as the "hmp" MCP server in the app's
+    settings). Picking maps on the page writes the working set
+    (working_set.txt); the page shows each map's state from the
+    helper: converted, linked, map card complete (and what's missing),
+    showcase QC. The helper only reads and writes Halo Map Porter's
+    own files.
+  - qc.txt beside each Xbox map: its showcase QC (pass, fix,
+    unchecked, or changed when the flythrough there isn't the one
+    QC'd) and the note, written with each conversion and when the
+    Level or Showcase window closes.
+  - The batch window's "Refresh set" reads the working set again and
+    shows it.
+
 From 1.221:
   - The showcase audit's "scenery" line is now how much of the level a
     flythrough shows: of the level's surfaces a player can see from

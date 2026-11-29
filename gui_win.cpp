@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.221"
+#define HMP_VERSION L"1.222"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -1779,6 +1779,8 @@ static std::string shaders_key(const Config &cfg, const fs::path &in) {
            "|8";   // (2: the bots' waypoints measured too, and spawn points that spawn nothing not drawn; 3: the sky; 4: its layers combined; 5: generic and water layers too; 6: measured again, past ones from before generic layers were fixed; 7: waypoints at the placed vehicles; 8: every BSP of a campaign level)
 }
 
+static void write_qc(const fs::path &in, const fs::path &folder);
+static fs::path latest_output_folder(const fs::path &in);
 // The folder the Xbox map goes in (its showcase.txt goes beside its info.txt there): the Convert tab's output's, or
 // the Build tab's (with a map list of folders, its card's folder in it). Empty: none chosen.
 static fs::path xbox_map_folder() {
@@ -1883,6 +1885,7 @@ static void open_shaders(bool showcase_only = false) {
         showcase_only);
     if (ok) {
         save_shader_picks(in, picks);
+        write_qc(in, latest_output_folder(in));   // (the QC the release page shows)
         std::wstring refl = picks.mode == 0   ? L"the suggested reflections go"
                             : picks.mode == 2 ? L"every reflection kept"
                                               : std::to_wstring(picks.drops.size()) + L" reflection" + (picks.drops.size() == 1 ? L"" : L"s") +
@@ -3194,12 +3197,49 @@ static std::wstring stage_for_xbox(HWND owner, const std::vector<batchui::Item> 
 // Every map converted for the Xbox, "input\toutput" lines (newest last), for the batch window.
 static fs::path history_file() { return appdata_dir(CSIDL_LOCAL_APPDATA) / L"conversions.txt"; }
 static std::mutex g_history_lock;
-static void remember_conversion(const fs::path &in, const fs::path &out) {
-    std::lock_guard<std::mutex> g(g_history_lock);
+// qc.txt beside an Xbox map: its showcase QC for the H1U Map Releases page (read by hmp_helper): "showcase\t" pass,
+// fix, unchecked (no QC yet) or changed (QC'd, but the flythrough there isn't the one QC'd), and the note.
+static void write_qc(const fs::path &in, const fs::path &folder) {
     std::error_code ec;
-    fs::create_directories(history_file().parent_path(), ec);
-    std::ofstream f(history_file(), std::ios::binary | std::ios::app);
-    f << N(in.wstring()) << '\t' << N(out.wstring()) << '\n';
+    if (folder.empty() || !fs::is_directory(folder, ec)) return;
+    const shadersui::Picks picks = load_shader_picks(in);
+    std::string shots;
+    {
+        std::ifstream sc(folder / L"showcase.txt", std::ios::binary);
+        if (sc) shots.assign((std::istreambuf_iterator<char>(sc)), std::istreambuf_iterator<char>());
+        else shots = picks.showcase;
+    }
+    std::string state = picks.showcase_qc.empty() ? "unchecked"
+                        : !shots.empty() && shadersui::shots_fingerprint(shots) != picks.showcase_qc_shots ? "changed"
+                                                                                                           : picks.showcase_qc;
+    std::string note = picks.showcase_qc_note;
+    for (auto &c : note) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    std::ofstream f(folder / L"qc.txt", std::ios::binary | std::ios::trunc);
+    f << "showcase\t" << state << "\r\n";
+    if (!note.empty()) f << "showcase_note\t" << note << "\r\n";
+}
+// The folder of a map's latest conversion (conversions.txt). Empty: none.
+static fs::path latest_output_folder(const fs::path &in) {
+    std::lock_guard<std::mutex> g(g_history_lock);
+    std::ifstream f(history_file(), std::ios::binary);
+    const std::wstring key = lower(in.wstring());
+    fs::path out;
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        size_t tab = l.find('\t');
+        if (tab != std::string::npos && lower(W(l.substr(0, tab))) == key) out = fs::path(W(l.substr(tab + 1)));
+    }
+    return out.empty() ? out : out.parent_path();
+}
+static void remember_conversion(const fs::path &in, const fs::path &out) {
+    {
+        std::lock_guard<std::mutex> g(g_history_lock);
+        std::error_code ec;
+        fs::create_directories(history_file().parent_path(), ec);
+        std::ofstream f(history_file(), std::ios::binary | std::ios::app);
+        f << N(in.wstring()) << '\t' << N(out.wstring()) << '\n';
+    }
+    write_qc(in, out.parent_path());
 }
 
 // The maps converted for the Xbox before: the app's record of them (from this version on), then the maps whose map

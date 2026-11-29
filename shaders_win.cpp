@@ -26,6 +26,18 @@
 namespace shadersui {
 namespace fs = std::filesystem;
 
+// The fingerprint of a flythrough's shots (Picks::showcase_qc_shots).
+std::string shots_fingerprint(const std::string &text) {
+    showcase::Showcase sc;
+    std::string t = text;
+    if (showcase::read(text, sc)) t = showcase::write(sc, "", "");   // (the shots, not the header's map name)
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : t) { h ^= c; h *= 1099511628211ull; }
+    char hex[24];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    return hex;
+}
+
 namespace {
 
 enum {
@@ -175,16 +187,7 @@ std::wstring pct(double v) {
 }
 
 // Measurements on disk: <hash of key>.lsh with the key itself in <hash>.key next to it.
-std::string shots_fingerprint(const std::string &text) {
-    showcase::Showcase sc;
-    std::string t = text;
-    if (showcase::read(text, sc)) t = showcase::write(sc, "", "");   // (the shots, not the header's map name)
-    uint64_t h = 1469598103934665603ull;
-    for (unsigned char c : t) { h ^= c; h *= 1099511628211ull; }
-    char hex[24];
-    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
-    return hex;
-}
+
 // Any earlier measurement of the map a key names (its path, before the first '|'): the newest (showcase_only).
 fs::path any_cached_locked(const std::string &key) {
     if (g_disk.empty()) return {};

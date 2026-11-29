@@ -19,7 +19,7 @@ namespace {
 
 enum { IDC_INTRO = 400, IDC_STATS = 499, IDC_LIST, IDC_FIND, IDC_ADD, IDC_REMOVE, IDC_ALL, IDC_NONE, IDC_GO, IDC_STOP, IDC_CLOSE, IDC_STATUS,
        IDC_BROWSE, IDC_AT_ONCE_LBL, IDC_AT_ONCE, IDC_ROOT_LBL, IDC_ROOT, IDC_ROOT_BROWSE, IDC_PACKS_LBL, IDC_PACK_CROSS,
-       IDC_PACK_CE, IDC_PACK_XBOX, IDC_WORKSHOP, IDC_PACK_MCC, IDC_SHOW_LBL, IDC_SHOW, IDC_SHOWN, IDC_EXTRAS, IDC_STAGE };
+       IDC_PACK_CE, IDC_PACK_XBOX, IDC_WORKSHOP, IDC_PACK_MCC, IDC_SHOW_LBL, IDC_SHOW, IDC_SHOWN, IDC_EXTRAS, IDC_STAGE, IDC_REFRESH_SET };
 // What the list shows ("Show:"), by each map's last run, game and kind
 enum Show { SHOW_ALL, SHOW_TICKED, SHOW_UNTICKED, SHOW_DONE, SHOW_LINKED, SHOW_NOT_LINKED, SHOW_FAILED, SHOW_HEAVY, SHOW_FIXABLE,
             SHOW_NOT_RUN, SHOW_MCC, SHOW_CE, SHOW_MP, SHOW_CAMPAIGN, SHOW_WORKING, SHOW_COUNT };
@@ -706,6 +706,24 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_STATS:
             if (St->hooks.stats) St->hooks.stats(h);
             return 0;
+        case IDC_REFRESH_SET: {   // (the working set again, as the release page last wrote it, and the list showing it)
+            if (!St->hooks.working_set || St->running) return 0;
+            St->working = St->hooks.working_set();
+            if (St->packs.size() != St->items.size()) fill();
+            size_t maps = 0, packs = 0, listed = 0;
+            for (auto &w : St->working) (w.rfind(L"pack:", 0) == 0 ? packs : maps)++;
+            for (size_t i = 0; i < St->items.size(); i++) if (in_working(i)) listed++;
+            St->show = SHOW_WORKING;
+            SendMessageW(item(IDC_SHOW), CB_SETCURSEL, (WPARAM)St->show, 0);
+            fill();
+            update_buttons();
+            std::wstring said = St->working.empty() ? L"The working set is empty (Pick maps on the release page)."
+                                                    : L"Working set: " + std::to_wstring(maps) + (maps == 1 ? L" map, " : L" maps, ") +
+                                                          std::to_wstring(packs) + (packs == 1 ? L" pack" : L" packs") + L"; " +
+                                                          std::to_wstring(listed) + L" in the list.";
+            SetWindowTextW(item(IDC_STATUS), said.c_str());
+            return 0;
+        }
         case IDC_STAGE: {
             if (!St->hooks.stage || St->running) return 0;
             if (St->hooks.working_set) St->working = St->hooks.working_set();
@@ -914,7 +932,7 @@ HWND add(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int
     if (id == IDC_INTRO || id == IDC_STATUS || id == IDC_ROOT || id == IDC_SHOWN) ax = 2;   // (Save to grows; the packs stay right of it)
     if (id == IDC_ROOT_BROWSE || id == IDC_PACKS_LBL || id == IDC_PACK_CROSS || id == IDC_PACK_CE || id == IDC_PACK_MCC || id == IDC_PACK_XBOX) ax = 1;
     if (id == IDC_AT_ONCE_LBL || id == IDC_AT_ONCE || id == IDC_STOP || id == IDC_GO || id == IDC_CLOSE || id == IDC_EXTRAS ||
-        id == IDC_STAGE) ax = 1;
+        id == IDC_STAGE || id == IDC_REFRESH_SET) ax = 1;
     St->anchors.push_back({id, x, y, w, h, ax, ay});
     return c;
 }
@@ -969,7 +987,9 @@ void create_controls() {
     add(L"EDIT", St->hooks.crossplay_ce.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 546, 518, 160, 24, IDC_PACK_CE);
     add(L"EDIT", St->hooks.crossplay_mcc.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 710, 518, 130, 24, IDC_PACK_MCC);
     add(L"EDIT", St->hooks.xbox.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 844, 518, 120, 24, IDC_PACK_XBOX);
-    add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 560, 230, 20, IDC_STATUS);
+    add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 560, 118, 20, IDC_STATUS);
+    // (the working set read again: what the release page's Picks wrote)
+    add(L"BUTTON", L"Refresh set", WS_TABSTOP, 140, 554, 106, 30, IDC_REFRESH_SET);
     // (the working set copied into one folder laid out as the Xbox's maps folder)
     add(L"BUTTON", L"Stage for the Xbox...", WS_TABSTOP, 252, 554, 150, 30, IDC_STAGE);
     // (each map at once is an Invader build of its own: about one per two processor cores)
