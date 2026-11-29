@@ -2706,6 +2706,14 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.231:
+  - Collision made again for a mirrored model (most vehicles and props
+    are modelled half and mirrored) comes out mirrored too: one side cut
+    into pieces, the other side the same pieces mirrored, a piece on the
+    middle joined with its mirror image. Immure's Wasp: both wings the
+    same, within about 13 cm of the model for 90% of it (was 17, and
+    lopsided).
+
 From 1.230:
   - The Xbox tab's "Showcase..." opens at once on a map converted
     already: on the level its last conversion measured, instead of

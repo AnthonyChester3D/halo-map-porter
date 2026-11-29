@@ -1614,8 +1614,40 @@ bool make_piece(const std::vector<V3> &pts_in, const Box &region, const PiecePar
     return true;
 }
 
-// The whole: pieces, their surface, materials from the nearest original surface, a BSP.
-bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const PieceParams &pp, Bsp &out, std::string *why) {
+// Is the shape the same mirrored across a plane square to one of its axes (through the middle of its box)? The axis,
+// or -1. A model made mirrored gets mirrored collision: a lopsided rebuild (one wing thick, the other thin) looks and
+// plays wrong.
+int mirror_axis_of(const std::vector<Poly> &polys, double &at) {
+    V3 lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
+    for (auto &q : polys)
+        for (auto &a : q.pts) {
+            lo = {std::min(lo.x, a[0]), std::min(lo.y, a[1]), std::min(lo.z, a[2])};
+            hi = {std::max(hi.x, a[0]), std::max(hi.y, a[1]), std::max(hi.z, a[2])};
+        }
+    int best = -1;
+    double best_err = 1e30;
+    for (int ax = 0; ax < 3; ax++) {
+        const double mid = (coord(lo, ax) + coord(hi, ax)) / 2, size = coord(hi, ax) - coord(lo, ax);
+        if (size < 0.05) continue;
+        std::vector<Poly> m = polys;
+        for (auto &q : m) {
+            for (auto &a : q.pts) a[(size_t)ax] = 2 * mid - a[(size_t)ax];
+            std::reverse(q.pts.begin(), q.pts.end());
+        }
+        auto d = spread_distances(m, polys, 1500);
+        if (d.empty()) continue;
+        std::sort(d.begin(), d.end());
+        const double e95 = d[std::min(d.size() - 1, d.size() * 95 / 100)];
+        if (e95 < 0.007 && e95 < best_err) { best_err = e95; best = ax; at = std::round(mid / kSnap) * kSnap; }   // (2 cm; on the grid, so the mirror images' corners are too)
+    }
+    return best;
+}
+
+// The whole: pieces, their surface, materials from the nearest original surface, a BSP. `mirror_axis` (0-2): the shape
+// is mirrored across `mirror_at` on that axis: one side cut into pieces, the other side the same pieces mirrored, and a
+// piece on the middle its own mirror image too.
+bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const PieceParams &pp, Bsp &out, std::string *why,
+                   int mirror_axis = -1, double mirror_at = 0) {
     auto fail = [&](const char *w) { if (why) *why = w; return false; };
     std::vector<std::vector<V3>> ps;
     V3 lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
@@ -1630,6 +1662,11 @@ bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const 
     }
     const double eps = 1e-5;
     Box all{{snap_down(lo.x - pp.thick), snap_down(lo.y - pp.thick), snap_down(lo.z - pp.thick)}, {snap_up(hi.x + pp.thick), snap_up(hi.y + pp.thick), snap_up(hi.z + pp.thick)}};
+    const bool mirrored = mirror_axis >= 0 && mirror_axis < 3;
+    if (mirrored) {   // (one side: the other is its mirror image)
+        ps = clip_polys(ps, mirror_axis, mirror_at, true);
+        set_coord(all.lo, mirror_axis, mirror_at);
+    }
     Pieces pc;
     split_regions(ps, all, grid, pp, eps, pc);
     std::vector<Polytope> pieces;
@@ -1641,7 +1678,41 @@ bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const 
             clipped = clip_polys(clipped, ax, coord(r.hi, ax), false);
         }
         Polytope P;
-        if (make_piece(points_of(clipped), r, pp, eps, P)) pieces.push_back(P);
+        if (!make_piece(points_of(clipped), r, pp, eps, P)) continue;
+        if (!mirrored) { pieces.push_back(P); continue; }
+        {   // (nothing of it past the middle, where a thin piece was thickened: its mirror image goes there)
+            V3 n{0, 0, 0};
+            set_coord(n, mirror_axis, -1);
+            if (!clip_polytope(P, n, -mirror_at)) continue;
+            for (auto &f : P)
+                for (auto &v : f)
+                    if (std::fabs(coord(v, mirror_axis) - mirror_at) < 1e-6) set_coord(v, mirror_axis, mirror_at);
+        }
+        auto mirror = [&](V3 v) { set_coord(v, mirror_axis, 2 * mirror_at - coord(v, mirror_axis)); return v; };
+        Polytope M = P;
+        for (auto &f : M) {
+            for (auto &v : f) v = mirror(v);
+            std::reverse(f.begin(), f.end());
+        }
+        // (on the middle: it and its mirror image one piece, joined where they meet on it)
+        auto on_middle = [&](const std::vector<V3> &f) {
+            for (auto &v : f)
+                if (std::fabs(coord(v, mirror_axis) - mirror_at) > 1e-7) return false;
+            return true;
+        };
+        int middle = 0;
+        for (auto &f : P) middle += on_middle(f);
+        if (middle >= 1) {
+            Polytope W;
+            for (auto &f : P)
+                if (!on_middle(f)) W.push_back(f);
+            for (auto &f : M)
+                if (!on_middle(f)) W.push_back(f);
+            pieces.push_back(W);
+            continue;
+        }
+        pieces.push_back(P);
+        pieces.push_back(M);
     }
     if (pieces.empty()) return fail("no pieces");
     // each piece a closed shape of its own (where pieces meet on a cut, their faces there face each other, solid both
@@ -1953,9 +2024,23 @@ Lightened lighten(const Bsp &in, long budget, Bsp &out, size_t max_surfaces) {
     SolidGrid grid(in, {lo.x - 0.01, lo.y - 0.01, lo.z - 0.01}, {hi.x + 0.01, hi.y + 0.01, hi.z + 0.01}, cell);
     struct Try { bool ok = false; long work = 0; Bsp b; PieceParams pp; };
     Try best, lightest;
+    // A mirrored shape (most vehicles and props are modelled half and mirrored): made as mirrored pieces, a side's
+    // pieces cut no finer than it takes (a body, wings, a tail), the finest that's light enough.
+    double mirror_at = 0;
+    const int mirror_axis = mirror_axis_of(polys, mirror_at);
+    if (mirror_axis >= 0)
+        for (int n : {12, 10, 8, 7, 6, 5, 4, 3}) {
+            Try t;
+            t.pp = {0.007, n >= 8 ? 0.006 : 0.008, 0.015, n, 12};
+            t.ok = convex_pieces(polys, grid, t.pp, t.b, nullptr, mirror_axis, mirror_at) && accept(t.b);
+            if (!t.ok) continue;
+            t.work = sphere_work(t.b);
+            if (t.work <= budget && t.b.surfaces.size() <= max_surfaces) { best = std::move(t); break; }
+        }
     // (world units: 0.01 is 3 cm) hollows and gaps up to about 4 cm filled; nothing thinner than about 4.5 cm; the
     // most pieces that are light enough
     for (int n : {24, 18, 14, 12, 10, 9, 8, 7, 6}) {
+        if (best.ok) break;   // (made mirrored)
         Try t;
         t.pp = {0.007, n >= 14 ? 0.006 : n >= 10 ? 0.008 : 0.011, 0.015, n, n >= 12 ? 12 : 10};
         t.ok = convex_pieces(polys, grid, t.pp, t.b, nullptr) && accept(t.b);
