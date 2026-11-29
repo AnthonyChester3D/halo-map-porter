@@ -2700,6 +2700,12 @@ From 1.218:
 From 1.219:
   - The batch list keeps when each map was put in it: an "Added" column
     (click it to sort, newest first). Maps added before 1.219 have none.
+From 1.220:
+  - A map already in the batch list isn't added again (MCC Workshop...
+    added Workshop maps a second time when their earlier conversion had
+    gone somewhere else, saved as <name>_2 or in a pack's folder). The
+    list's duplicates are merged as it opens: the entry saved where the
+    map's last conversion went is kept.
 
 Where Xbox conversions go. With the Build tab's Xbox folder set (the batch
 window's "Save to"), it's laid out the way Halo 1 Unlimited reads the

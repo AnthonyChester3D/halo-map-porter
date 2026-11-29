@@ -78,6 +78,47 @@ std::wstring lower(std::wstring s) {
     return s;
 }
 
+// A map's input as the list compares them: lower case, one kind of slash.
+std::wstring in_key(const std::wstring &in) {
+    std::wstring k = lower(in);
+    for (auto &c : k) if (c == L'/') c = L'\\';
+    return k;
+}
+// The same map in the list more than once (MCC Workshop... added it again, saved somewhere else: before 1.220): one
+// kept, the one saved where its last conversion went (else one whose Xbox map is there, else the first), with the
+// earliest Added. Returns how many went.
+int merge_duplicates() {
+    std::map<std::wstring, std::vector<size_t>> by;
+    for (size_t i = 0; i < St->items.size(); i++) by[in_key(St->items[i].in)].push_back(i);
+    std::vector<char> gone(St->items.size(), 0);
+    int n = 0;
+    for (auto &[k, v] : by) {
+        if (v.size() < 2) continue;
+        const std::wstring last = St->hooks.default_out ? lower(St->hooks.default_out(St->items[v[0]].in)) : L"";
+        size_t keep = v[0];
+        bool found = false;
+        for (size_t i : v)
+            if (!last.empty() && lower(St->items[i].out) == last) { keep = i; found = true; break; }
+        if (!found)
+            for (size_t i : v) {
+                std::error_code ec;
+                if (fs::exists(fs::path(St->items[i].out), ec)) { keep = i; break; }
+            }
+        for (size_t i : v) {
+            if (i == keep) continue;
+            if (St->items[i].added && (!St->items[keep].added || St->items[i].added < St->items[keep].added))
+                St->items[keep].added = St->items[i].added;
+            gone[i] = 1;
+            n++;
+        }
+    }
+    if (!n) return 0;
+    std::vector<Item> kept;
+    for (size_t i = 0; i < St->items.size(); i++)
+        if (!gone[i]) kept.push_back(St->items[i]);
+    St->items.swap(kept);
+    return n;
+}
 void load() {
     St->items.clear();
     std::ifstream f(St->file, std::ios::binary);
@@ -431,10 +472,10 @@ void update_buttons() {
 
 void add_items(const std::vector<Item> &found, int &added) {
     std::set<std::wstring> have, ins;
-    for (auto &it : St->items) have.insert(lower(it.out)), ins.insert(lower(it.in));
+    for (auto &it : St->items) have.insert(lower(it.out)), ins.insert(in_key(it.in));
     for (Item f : found) {
+        if (ins.count(in_key(f.in))) continue;   // (the same map: already in the list, wherever it's saved)
         if (have.count(lower(f.out))) {
-            if (ins.count(lower(f.in))) continue;   // (the same map: already in the list)
             // another map of the same name (two Workshop items' "precipice.map"): <name>_2, in a folder of its own
             // when it was to have one
             const fs::path o(f.out);
@@ -981,6 +1022,8 @@ void open(HWND owner, const fs::path &list_file, Hooks hooks) {
     st.hooks = std::move(hooks);
     if (st.hooks.working_set) st.working = st.hooks.working_set();
     load();
+    const int merged = merge_duplicates();
+    if (merged) save();
     // (wider than its design size to start, as the monitor allows; any size down to that)
     RECT r{0, 0, S(1280), S(700)};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | WS_THICKFRAME | WS_MAXIMIZEBOX;
@@ -1007,6 +1050,7 @@ void open(HWND owner, const fs::path &list_file, Hooks hooks) {
     layout();
     fill();
     update_buttons();
+    if (merged) SetWindowTextW(item(IDC_STATUS), (std::to_wstring(merged) + L" duplicate entr" + (merged == 1 ? L"y" : L"ies") + L" of the same map merged (each kept where its last conversion went)").c_str());
     if (st.items.empty()) SetWindowTextW(item(IDC_STATUS), L"Empty: \"Find my earlier conversions\" lists the maps you've converted.");
     g_target = st.wnd;
     EnableWindow(owner, FALSE);
