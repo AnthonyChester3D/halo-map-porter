@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.225"
+#define HMP_VERSION L"1.226"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -731,8 +731,12 @@ static fs::path conv_card_dir() {
     fs::path in(get_text(ID_IN));
     if (in.wstring() != g_conv_card_in) {
         g_conv_card_in = in.wstring();
-        g_conv_card = mapcard::find_card_by_output(cards_root(), in);
-        if (g_conv_card.empty()) g_conv_card = mapcard::card_dir(cards_root(), in);
+        // (its own card, the one made for this map, first, as the batch has it: another map's card can name the same
+        // folder, and an older card found by its output would name the map's folder another way)
+        const fs::path own = mapcard::card_dir(cards_root(), in);
+        std::error_code ec;
+        g_conv_card = fs::exists(own / "card.txt", ec) ? own : mapcard::find_card_by_output(cards_root(), in);
+        if (g_conv_card.empty()) g_conv_card = own;
     }
     return g_conv_card;
 }
@@ -1972,7 +1976,7 @@ static size_t clear_batch_work(const fs::path &cache) {
 }
 
 // Where Xbox conversions go, under the Build tab's Xbox folder, laid out as the Xbox's maps folder is read (two levels:
-// maps\<map>\ a map, maps\<pack>\<map>\ a pack's; a pack's name and a map folder's 30 characters together at most):
+// maps\<map>\ a map, maps\<pack>\<map>\ a pack's; a pack's name, the slash and a map folder's 30 characters together at most):
 //   Copy to Xbox maps\Crossplay\<map>\    maps on their own that are linked (one pack)
 //   Copy to Xbox maps\Xbox\<map>\         maps on their own that converted but aren't linked (one pack)
 //   Copy to Xbox maps\<pack>\<map>\       a pack: a campaign's levels, an MCC Workshop item's maps (linked or not)
@@ -1988,7 +1992,7 @@ struct PackLayout {
     fs::path mcc_dir() const { return root / L"PC side" / mcc; }
 };
 static void clear_previous_output(const PackLayout &l, const fs::path &in, const fs::path &now, bool linked_now, const Log &log);
-static const size_t kMapListChars = 30;   // (a pack's name and a map folder's, together)
+static const size_t kMapListChars = 30;   // (a pack's name, the slash and a map folder's, together: "Pack/Map")
 static const size_t kPackChars = 12;      // (a pack's name at most)
 // A name cut to `most` characters: at a space when there's one in the last third, without what ends it badly.
 static std::wstring fit_name(std::wstring s, size_t most) {
@@ -2039,7 +2043,7 @@ static PackLayout pack_layout() {
     return l;
 }
 // How long a loose map's folder can be (it moves between the Xbox and Crossplay packs).
-static size_t loose_folder_chars(const PackLayout &l) { return kMapListChars - std::max(l.crossplay.size(), l.xbox.size()); }
+static size_t loose_folder_chars(const PackLayout &l) { return kMapListChars - 1 - std::max(l.crossplay.size(), l.xbox.size()); }
 static std::wstring fit_loose_folder(const std::wstring &folder) { return fit_name(folder, loose_folder_chars(pack_layout())); }
 // The Build tab's Xbox folder, as a conversion's folder: its Xbox pack folder (any other folder: itself).
 static fs::path xbox_pack_dir(const fs::path &dir) {
@@ -2629,6 +2633,34 @@ static CampaignPicks campaign_defaults() {
     p.parts = std::clamp(_wtoi(ini_get(L"ca_parts", L"1").c_str()), 1, kMostParts);
     return p;
 }
+// Where the batch puts a map in the Xbox folder's layout (Copy to Xbox maps\Xbox\<card folder>\ or <pack>\<card
+// folder>\: the same names whichever converts it), for a map the list had at `listed`. Empty: not in that layout,
+// or a campaign level (the Campaign tab places those).
+static fs::path planned_xbox_out(const fs::path &in, const std::wstring &item_pack, const fs::path &listed) {
+    const PackLayout layout = pack_layout();
+    if (layout.root.empty() || !folder_mode()) return {};
+    const fs::path rel_listed = listed.lexically_relative(layout.maps());
+    if (listed.empty() || rel_listed.empty() || *rel_listed.begin() == "..") return {};
+    if (item_pack.empty() && !campaign_picks_for(in, campaign_defaults(), load_campaigns()).name.empty()) return {};
+    const fs::path own = mapcard::card_dir(cards_root(), in);
+    std::error_code ec;
+    fs::path cd = fs::exists(own / "card.txt", ec) ? own : mapcard::find_card_by_output(cards_root(), listed);
+    if (cd.empty()) cd = own;
+    std::wstring pack;
+    fs::path rel;
+    const bool mcc = mcc_place(in, cd, pack, rel);
+    if (!mcc) pack.clear();
+    if (!item_pack.empty()) pack = item_pack;
+    std::wstring folder = in.stem().wstring();
+    fs::path file = lower(in.stem().wstring()) + L".map";
+    if (mcc) {
+        folder = rel.parent_path().filename().wstring();
+        file = rel.filename();
+    } else if (auto c = mapcard::load_card(cd, N(lower(in.stem().wstring()))); !c.folder.empty()) folder = W(c.folder);
+    if (pack.empty()) return layout.xbox_dir() / fit_name(folder, loose_folder_chars(layout)) / file;
+    const std::wstring pf = pack_folder_for(pack);
+    return layout.maps() / pf / fit_name(folder, kMapListChars - 1 - pf.size()) / file;
+}
 static std::wstring g_campaign_map;   // (the map the tab shows the choices of)
 static void campaign_page_shown() {
     fs::path in(get_text(ID_IN));
@@ -2958,7 +2990,7 @@ static void start_campaign_convert() {
         const fs::path above = out.parent_path().parent_path();
         const std::wstring pack = pack_folder_for(campaign_name);
         if (same_path(above, layout.xbox_dir()) || same_path(above, layout.maps() / pack) || same_path(above, layout.root))
-            out = layout.maps() / pack / fit_name(out.parent_path().filename().wstring(), kMapListChars - pack.size() - kPieceChars) /
+            out = layout.maps() / pack / fit_name(out.parent_path().filename().wstring(), kMapListChars - 1 - pack.size() - kPieceChars) /
                   out.filename();
     }
     std::wstring card_note;
@@ -3419,7 +3451,11 @@ static void open_batch() {
         set_text(ID_IN, it.in);
         g_last_in.clear();   // (taken as a newly picked map, even the same one)
         on_input_chosen();
-        set_text(ID_OUT, it.out);   // (where it was saved: as picked with "Save as")
+        // In the Xbox folder's layout: where the batch puts it now (its card's folder name, its pack), not the place
+        // the list last had for it, which can be stale ("Crash Site\TrainingDay" for Training Day); else where it was
+        // saved, as picked with "Save as".
+        const fs::path planned = planned_xbox_out(fs::path(it.in), it.pack, fs::path(it.out));
+        set_text(ID_OUT, planned.empty() ? it.out : planned.wstring());
         g_out_manual = true;
         sync_conv_name_from_out();
         update_conv_hint();
@@ -3428,7 +3464,7 @@ static void open_batch() {
     // A pack you name in the list: its folder in Copy to Xbox maps is its name, so it has to fit one.
     h.pack_problem = [](const std::wstring &name) -> std::wstring {
         if (name.size() > kPackChars)
-            return L"Keep it to " + std::to_wstring(kPackChars) + L" characters (the Xbox's map list fits a pack's name and a map's in " +
+            return L"Keep it to " + std::to_wstring(kPackChars) + L" characters (the Xbox's map list fits a pack's name, a slash and a map's in " +
                    std::to_wstring(kMapListChars) + L").";
         if (W(mapcard::sanitize_folder(N(name))) != name) return L"The Xbox drive can't store some of these characters.";
         const PackLayout l = pack_layout();
@@ -3808,7 +3844,7 @@ static void open_batch() {
                 if (pack.empty()) {
                     j.out = layout.xbox_dir() / fit_name(folder, loose_folder_chars(layout)) / file;
                 } else {
-                    j.out = layout.maps() / pack / fit_name(folder, kMapListChars - pack.size() - (j.campaign || j.pieces ? kPieceChars : 0)) / file;
+                    j.out = layout.maps() / pack / fit_name(folder, kMapListChars - 1 - pack.size() - (j.campaign || j.pieces ? kPieceChars : 0)) / file;
                 }
             }
             jobs->push_back(std::move(j));
@@ -3844,7 +3880,7 @@ static void open_batch() {
                 const fs::path above = j.out.parent_path().parent_path();
                 const size_t most = layout.root.empty() ? 64
                                     : same_path(above, layout.xbox_dir()) ? loose_folder_chars(layout)
-                                    : kMapListChars - above.filename().wstring().size() - (j.campaign ? kPieceChars : 0);
+                                    : kMapListChars - 1 - above.filename().wstring().size() - (j.campaign ? kPieceChars : 0);
                 for (int n = 2;; n++) {
                     const std::wstring tail = L" " + std::to_wstring(n);
                     fs::path dir = above / (fit_name(j.out.parent_path().filename().wstring(), most > tail.size() ? most - tail.size() : 1) + tail);

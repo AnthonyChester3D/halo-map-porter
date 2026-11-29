@@ -2706,6 +2706,22 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.226:
+  - Numeric shaders (ammo counter digits) whose first map has no
+    bitmap, or one with no images, aren't numeric in the Xbox map: the
+    Xbox divides the counter by the bitmap's image count and crashed
+    drawing them. Perfect Conversion left these on weapons nothing in
+    a match hands out (their looks dropped): the flamethrower's
+    "ft numbers" on most maps, CMT's spartan laser. Halo PC's tag check
+    does the same.
+  - The Xbox's 30 characters for a pack's map folder count the slash
+    ("Pack/Map"): map folders were one character too long for it
+    ("Freshy'sPack/Forerunner Octagon"), and the Xbox left them out.
+  - The Convert tab names a map's folder as the batch does: its own map
+    card first (the batch's), and "Use" from the batch list puts it
+    where the batch would now (its card's folder name, its pack), not
+    where the list last had it.
+
 From 1.225:
   - Recorded animations (cutscene recordings) whose weapon index is no
     weapon are fixed for the Xbox: MCC's Sapien writes -256 (00 ff) in

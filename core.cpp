@@ -2572,6 +2572,7 @@ static std::string texture_breakdown(Job &job, const XboxMemoryUse &use) {
 }
 void convert_bc7_textures(Job &job);
 void xbox_content_passes(Job &job);
+static void fix_numeric_shaders(Job &job);
 void reorder_multipurpose_maps(Job &job, const std::vector<std::string> &deps);
 std::map<std::string, bool> level_bump_maps(Job &job, const std::vector<std::string> &deps);
 std::vector<std::string> tag_dependencies(Job &job, const std::string &tag, bool recursive);
@@ -3594,6 +3595,7 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
             job.watch("Perfect Conversion");
         }
         if (job.target == Game::Xbox) xbox_content_passes(job);
+        if (job.target == Game::Xbox) fix_numeric_shaders(job);   // (after Perfect Conversion's, which empties references)
         if (job.target == Game::Xbox) restore_hud_names(job);
         else if (job.from == Game::Xbox) reorder_multipurpose_maps(job, tag_dependencies(job, job.scenario + ".scenario", true));
         if (!cfg.xbox_lods_only) water_volumes(job);
@@ -8949,6 +8951,55 @@ int drop_detail_objects(Job &job) {
         if (!ed.empty()) edit_lines(job, ed, scen, {"-E", "detail_object_collection_palette[*]"});
     }
     return n;
+}
+
+// A numeric transparent shader (an ammo counter's digits: its first map's bitmap, one digit an image) whose first map
+// has no bitmap, or one with no images: the Xbox divides the counter by that bitmap's image count and crashes (integer
+// divide by zero) when the shader draws. Perfect Conversion leaves them so: what nothing in a match hands out keeps its
+// gameplay and loses its looks (the flamethrower's "ft numbers" on most maps, CMT's spartan laser's sl_numbers). Halo
+// PC's tag check says "is numeric, but its first map has no digits: not numeric"; so here, for the Xbox.
+static void fix_numeric_shaders(Job &job) {
+    std::vector<std::string> fixed;
+    for (const std::string &t : tag_dependencies(job, job.scenario + ".scenario", true)) {
+        // (the extended chicago shaders are plain ones by now: the Xbox has no extended ones)
+        const std::string e = t.substr(t.rfind('.') + 1);
+        const char *flags = e == "shader_transparent_chicago" ? "shader transparent chicago flags"
+                            : e == "shader_transparent_generic" ? "shader transparent generic flags" : nullptr;
+        if (!flags) continue;
+        const fs::path own = job.owner(t);
+        tagfile::EditTag et;
+        if (own.empty() || !et.load(own / from_u8(t))) continue;
+        const int f = (int)tagfile::get_num(et.root(), flags);
+        if (!(f & 0x80)) continue;   // numeric
+        auto *maps = tagfile::block(et.root(), "maps");
+        bool digits = false;
+        if (maps && !maps->empty())
+            if (std::string *ref = tagfile::ref_path(maps->front(), "map"))
+                if (!ref->empty()) {
+                    std::string bm = *ref + ".bitmap";
+                    std::replace(bm.begin(), bm.end(), '\\', '/');
+                    bm = norm_rel(bm);
+                    tagfile::EditTag b;
+                    const fs::path bo = job.owner(bm);
+                    if (!bo.empty() && b.load(bo / from_u8(bm))) {
+                        auto *data = tagfile::block(b.root(), "bitmap data");
+                        digits = data && !data->empty();
+                    }
+                }
+        if (digits) continue;
+        const fs::path ed = editable_owner(job, t, true);
+        tagfile::EditTag w;
+        if (ed.empty() || !w.load(ed / from_u8(t))) continue;
+        tagfile::set_num(w.root(), flags, f & ~0x80);
+        if (w.save(ed / from_u8(t))) fixed.push_back(fs::path(from_u8(t)).stem().u8string());
+    }
+    if (fixed.empty()) return;
+    std::string list = fixed[0];
+    for (size_t i = 1; i < fixed.size() && i < 12; i++) list += ", " + fixed[i];
+    if (fixed.size() > 12) list += " and " + std::to_string(fixed.size() - 12) + " more";
+    job.note("[shaders] " + std::to_string(fixed.size()) + " numeric shader" + (fixed.size() == 1 ? "" : "s") +
+             " (counter digits) with no digit bitmap, which the Xbox divides by zero for: not numeric now (Halo PC's tag "
+             "check does the same): " + list);
 }
 
 void xbox_content_passes(Job &job) {
