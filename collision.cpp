@@ -519,7 +519,27 @@ struct Builder {
                 if (score < best_score) { best_score = score; best = L; have = true; }
             }
         }
-        if (!have || best_score == LONG_MAX) { why = "overlapping surfaces"; return kNone; }
+        if (!have || best_score == LONG_MAX) {
+            // (fragments no line between them separates: slivers a hair wide where two pieces meet; the region the
+            // biggest one's, when the rest are that small)
+            auto frag_area = [](const F2 &h) {
+                double sa = 0;
+                for (size_t i = 0; i < h.pts.size(); i++) {
+                    auto &u = h.pts[i], &w = h.pts[(i + 1) % h.pts.size()];
+                    sa += u[0] * w[1] - w[0] * u[1];
+                }
+                return std::fabs(sa) / 2;
+            };
+            size_t big = 0;
+            double rest = 0;
+            for (size_t i = 1; i < fs.size(); i++)
+                if (frag_area(fs[i]) > frag_area(fs[big])) big = i;
+            for (size_t i = 0; i < fs.size(); i++)
+                if (i != big) rest += frag_area(fs[i]);
+            if (rest < 1e-6) return fs[big].surface | kLeaf;
+            why = "overlapping surfaces";
+            return kNone;
+        }
         std::vector<F2> pos, neg;
         auto area = [](const F2 &h) {
             double sa = 0;
@@ -1715,6 +1735,7 @@ bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const 
         pieces.push_back(M);
     }
     if (pieces.empty()) return fail("no pieces");
+
     // each piece a closed shape of its own (where pieces meet on a cut, their faces there face each other, solid both
     // sides: the BSP has no empty space there to look them up from); faces of more than 8 corners split
     std::vector<std::vector<V3>> faces;

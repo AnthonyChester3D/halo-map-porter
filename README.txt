@@ -2706,6 +2706,14 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.232:
+  - Collision made again in more pieces where it needs them: pieces that
+    meet with a hair-wide sliver between them no longer stop the
+    collision being built, so a vehicle gets a piece for its body, each
+    wing and its tail. Immure's Wasp: 226 surfaces in 10 pieces a side,
+    90% within 8 cm of the model (1.231: 13 cm, the wings filled forward
+    to the nose).
+
 From 1.231:
   - Collision made again for a mirrored model (most vehicles and props
     are modelled half and mirrored) comes out mirrored too: one side cut

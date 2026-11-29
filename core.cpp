@@ -8820,7 +8820,9 @@ static void xbox_collision(Job &job, const std::vector<std::string> &deps) {
                     const coll::Bsp &b = nodes[i].bsps[j];
                     if (b.surfaces.size() <= kVehicleSurfaces) continue;
                     coll::Bsp o;
-                    coll::Lightened r = coll::lighten(b, budget * 2, o, kVehicleSurfaces);   // (a vehicle: its surfaces are the limit; the fit matters more)
+                    // (a vehicle: its shape matters more than for a prop, its surfaces are the limit; at most about a twelfth of the
+                    // work of a Wasp as made, 10 million)
+                    coll::Lightened r = coll::lighten(b, std::max<long>(budget, 800000), o, kVehicleSurfaces);
                     if (!r.changed || o.surfaces.size() >= b.surfaces.size()) {
                         parts_left.push_back(nodes[i].name + " (" + std::to_string(b.surfaces.size()) + " surfaces; " +
                                              (r.why.empty() ? "no lighter" : r.why) + ")");
