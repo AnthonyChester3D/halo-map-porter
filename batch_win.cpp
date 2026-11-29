@@ -228,8 +228,28 @@ void read_kinds() {
     }
 }
 
-void fill() {
+// An item by what it converts (input and output), to find it again after the list is rebuilt or sorted.
+std::wstring place_key(const Item &it) { return lower(it.in) + L"|" + lower(it.out); }
+
+// The list made again from the items. keep_place: the list stays where you were (the same map at the top, or the
+// next one still shown if it went, and the same maps selected), for changes made while working down it (a pack picked,
+// maps added or removed, a run's results); a new sort or "Show:" starts at the top.
+void fill(bool keep_place = true) {
     filling = true;
+    std::vector<std::wstring> from_top;   // (the rows from the top one down, as they were)
+    std::set<std::wstring> selected;
+    std::wstring focused;
+    if (keep_place && St->list) {
+        const int top = ListView_GetTopIndex(St->list);
+        for (size_t r = 0; r < St->rows.size(); r++) {
+            const size_t i = (size_t)St->rows[r];
+            if (i >= St->items.size()) continue;
+            const UINT state = ListView_GetItemState(St->list, (int)r, LVIS_SELECTED | LVIS_FOCUSED);
+            if (state & LVIS_SELECTED) selected.insert(place_key(St->items[i]));
+            if (state & LVIS_FOCUSED) focused = place_key(St->items[i]);
+            if ((int)r >= top) from_top.push_back(place_key(St->items[i]));
+        }
+    }
     St->packs = St->hooks.packs ? St->hooks.packs(St->items) : std::vector<std::wstring>();
     St->packs.resize(St->items.size());
     read_kinds();
@@ -271,6 +291,22 @@ void fill() {
         }
         ListView_SetItemText(St->list, row, 8, (LPWSTR)when.c_str());
         ListView_SetCheckState(St->list, row, it.on);
+    }
+    if (keep_place && !St->rows.empty() && (!from_top.empty() || !selected.empty())) {
+        std::map<std::wstring, int> row_by_key;
+        for (size_t r = 0; r < St->rows.size(); r++) row_by_key[place_key(St->items[(size_t)St->rows[r]])] = (int)r;
+        for (auto &[k, r] : row_by_key) {
+            UINT state = (selected.count(k) ? LVIS_SELECTED : 0) | (k == focused ? LVIS_FOCUSED : 0);
+            if (state) ListView_SetItemState(St->list, r, state, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+        int top = -1;
+        for (auto &k : from_top) {
+            auto f = row_by_key.find(k);
+            if (f != row_by_key.end()) { top = f->second; break; }
+        }
+        RECT rc{};
+        if (top > 0 && ListView_GetItemRect(St->list, 0, &rc, LVIR_BOUNDS) && rc.bottom > rc.top)
+            ListView_Scroll(St->list, 0, top * (rc.bottom - rc.top));
     }
     SendMessageW(St->list, WM_SETREDRAW, TRUE, 0);
     filling = false;
@@ -558,7 +594,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         NMHDR *n = (NMHDR *)lp;
         if (n->idFrom == IDC_LIST && n->code == LVN_COLUMNCLICK && !St->running) {
             sort_by(((NMLISTVIEW *)lp)->iSubItem);
-            fill();
+            fill(false);
             return 0;
         }
         if (n->idFrom == IDC_LIST && n->code == NM_DBLCLK && St->hooks.use && !St->running) {   // (double click: use it)
@@ -715,7 +751,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             for (size_t i = 0; i < St->items.size(); i++) if (in_working(i)) listed++;
             St->show = SHOW_WORKING;
             SendMessageW(item(IDC_SHOW), CB_SETCURSEL, (WPARAM)St->show, 0);
-            fill();
+            fill(false);
             update_buttons();
             std::wstring said = St->working.empty() ? L"The working set is empty (Pick maps on the release page)."
                                                     : L"Working set: " + std::to_wstring(maps) + (maps == 1 ? L" map, " : L" maps, ") +
@@ -869,7 +905,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 St->show = std::clamp((int)SendMessageW(item(IDC_SHOW), CB_GETCURSEL, 0, 0), 0, SHOW_COUNT - 1);
                 if (St->show == SHOW_WORKING && St->hooks.working_set) St->working = St->hooks.working_set();
-                fill();
+                fill(false);
                 update_buttons();
             }
             return 0;
@@ -1068,7 +1104,7 @@ void open(HWND owner, const fs::path &list_file, Hooks hooks) {
                              nullptr, inst, nullptr);
     create_controls();
     layout();
-    fill();
+    fill(false);
     update_buttons();
     if (merged) SetWindowTextW(item(IDC_STATUS), (std::to_wstring(merged) + L" duplicate entr" + (merged == 1 ? L"y" : L"ies") + L" of the same map merged (each kept where its last conversion went)").c_str());
     if (st.items.empty()) SetWindowTextW(item(IDC_STATUS), L"Empty: \"Find my earlier conversions\" lists the maps you've converted.");

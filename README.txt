@@ -2706,6 +2706,12 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.223:
+  - The batch list keeps its place when it changes under you (a pack
+    picked, maps added or removed, a run's results): the same map stays
+    at the top (or the next one still shown) and the selection stays.
+    A new sort, "Show:" or Refresh set starts at the top.
+
 From 1.222:
   - The H1U Map Releases page talks to Halo Map Porter through
     hmp_helper.exe, a small local helper the Claude desktop app runs
