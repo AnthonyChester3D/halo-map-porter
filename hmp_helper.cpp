@@ -313,6 +313,11 @@ static J map_status(const std::string &name, const std::map<std::string, fs::pat
 }
 
 // ---------------------------------------------------------------- the MCP server
+static J read_only() {
+    J a = J::obj();
+    a.set("readOnlyHint", J::boolean(true));
+    return a;
+}
 static J tool_list() {
     auto schema_names = [](const char *what) {
         J items = J::obj();
@@ -334,6 +339,9 @@ static J tool_list() {
         t.set("name", J::str("set_working_set"))
             .set("description", J::str("Replace Halo Map Porter's working set (working_set.txt) with these maps and packs."))
             .set("inputSchema", in);
+        J ann = J::obj();
+        ann.set("readOnlyHint", J::boolean(false)).set("destructiveHint", J::boolean(false)).set("idempotentHint", J::boolean(true));
+        t.set("annotations", ann);
         tools.a.push_back(t);
     }
     {
@@ -341,6 +349,7 @@ static J tool_list() {
         in.set("type", J::str("object")).set("properties", J::obj());
         J t = J::obj();
         t.set("name", J::str("get_working_set")).set("description", J::str("Halo Map Porter's working set: its maps and packs.")).set("inputSchema", in);
+        t.set("annotations", read_only());
         tools.a.push_back(t);
     }
     {
@@ -355,6 +364,7 @@ static J tool_list() {
             .set("description", J::str("Each map's latest Halo Map Porter conversion: converted, linked, its map card (what's missing), "
                                        "its showcase QC (pass, fix, unchecked, changed), its version."))
             .set("inputSchema", in);
+        t.set("annotations", read_only());
         tools.a.push_back(t);
     }
     J r = J::obj();
