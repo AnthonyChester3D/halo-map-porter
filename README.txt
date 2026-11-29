@@ -2706,6 +2706,14 @@ From 1.220:
     gone somewhere else, saved as <name>_2 or in a pack's folder). The
     list's duplicates are merged as it opens: the entry saved where the
     map's last conversion went is kept.
+From 1.228:
+  - The bounding radius fit covers devices too (machines, controls,
+    light fixtures): Zanzibar Classic's windmill 222 -> 14.4, its
+    generator 222 -> 8.7, its swinging light 99 -> 1.2. A device's
+    moving parts count as far as any frame of its animations can carry
+    them, turned any way. Lights and looping sounds attached to an
+    object no longer keep its radius as made (effects still do).
+
 From 1.227:
   - Vehicles' collision far denser than Bungie's (a part over 300
     surfaces) is made again Bungie's way, a few convex pieces just

@@ -9049,32 +9049,43 @@ static void fix_numeric_shaders(Job &job) {
              "check does the same): " + list);
 }
 
-// Scenery whose bounding radius (the sphere the game culls it by, lists it in clusters by and tests collision against)
-// reaches far past the object: Zanzibar Classic's palms and debris 22 world units, its windmill, generator and big rock
-// 222; on Zanzibar every vehicle's mass points fully test ~15 scenery objects nowhere near them, each tick. Fitted to
-// what the object is: its model's vertices (every geometry, every permutation), its collision and its markers, around
-// its bounding offset, plus a little. An animated object's parts can turn about their joints, so each vertex counts as
-// far as its chain of joints could carry it. Left as made: objects with attachments or widgets (lights, effects, flags
-// that reach out past the model), Bungie's own tags (some stock radii are big on purpose), and radii not much bigger
-// (a radius more than twice the fit and over a world unit past it is fitted). Gameplay is the same: nothing the
-// object can touch lies outside the fitted sphere.
+// Scenery and devices whose bounding radius (the sphere the game culls an object by, lists it in clusters by and tests
+// collision against) reaches far past the object: Zanzibar Classic's palms and debris 22 world units, its big rock
+// 222, its windmill and generator machines 222 (with 15 bots they were collision-tested about 14,000 times every 10
+// seconds near vehicles and players, never touching). Fitted to what the object is: its model's vertices (every
+// geometry, every permutation), its collision and its markers, around its bounding offset, plus a little. An animated
+// one (a machine's moving parts): each node as far from its parent as any frame of its animations puts it (on top of
+// its rest pose for an overlay, as devices' are), turned any way, and its own points out from there. Left as made:
+// objects with widgets (flags) or attachments other than lights and looping sounds (effects can reach past the
+// model), animations that can't be read, Bungie's own tags (some stock radii are big on purpose), and radii not much bigger than the fit (more than twice it and over a world unit past it
+// is fitted: a moving floor or a beam as big as its radius stays). Gameplay is the same: nothing the object can touch
+// lies outside the fitted sphere.
 static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps) {
     if (job.analysis) return;
     std::vector<std::string> fitted;
-    double saved_most = 0;
-    std::string most;
     for (const std::string &dep : deps) {
-        if (!has_suffix(dep, ".scenery")) continue;
+        if (!has_suffix(dep, ".scenery") && !has_suffix(dep, ".device_machine") && !has_suffix(dep, ".device_control") &&
+            !has_suffix(dep, ".device_light_fixture"))
+            continue;
         if (!job.overlay.empty() && fs::exists(job.overlay / from_u8(dep))) continue;   // (Bungie's)
         const fs::path own = job.owner(dep);
         tagfile::Tag ot;
         if (own.empty() || !ot.load(own / from_u8(dep))) continue;
         const double old_r = ot.root().num("bounding radius");
         if (old_r <= 1) continue;
-        if (ot.root().block("attachments").size() || ot.root().block("widgets").size()) continue;
-        const std::string model = ot.root().ref("model"), cm = ot.root().ref("collision model");
+        if (ot.root().block("widgets").size()) continue;
+        {   // (a light or a looping sound at a marker reaches no further than the object needs; an effect may)
+            const tagfile::Block att = ot.root().block("attachments");
+            bool reaching = false;
+            for (size_t i = 0; i < att.size(); i++) {
+                std::string g;   // (its group's four letters: "ligh", "lsnd")
+                const std::string t = att[i].ref("type", &g);
+                reaching |= !t.empty() && g != "ligh" && g != "lsnd";
+            }
+            if (reaching) continue;
+        }
+        const std::string model = ot.root().ref("model"), cm = ot.root().ref("collision model"), graph = ot.root().ref("animation graph");
         if (model.empty()) continue;
-        const bool animated = !ot.root().ref("animation graph").empty();
         const double c[3] = {ot.root().num("bounding offset", 0), ot.root().num("bounding offset", 1), ot.root().num("bounding offset", 2)};
         tagfile::Tag mt;
         const fs::path mo = job.owner(model);
@@ -9082,25 +9093,17 @@ static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps) {
         if (mo.empty() || !mt.load(mo / from_u8(model)) || !coll::read_rig(mt.root(), rig)) continue;
         const tagfile::Block nodes = mt.root().block("nodes");
         const size_t N = rig.world.size();
-        // how far each joint could be carried from the centre, whatever its parents turn
-        std::vector<double> chain(N, 0);
-        std::vector<std::array<double, 3>> at(N);
-        for (size_t i = 0; i < N; i++) {
-            at[i] = {rig.world[i][9], rig.world[i][10], rig.world[i][11]};
-            const int par = (int)nodes[i].num("parent node index");
-            if (par >= 0 && par < (int)i)
-                chain[i] = chain[(size_t)par] + std::hypot(at[i][0] - at[(size_t)par][0], at[i][1] - at[(size_t)par][1], at[i][2] - at[(size_t)par][2]);
-            else
-                chain[i] = std::hypot(at[i][0] - c[0], at[i][1] - c[1], at[i][2] - c[2]);
-        }
+        std::vector<std::array<double, 3>> at(N);   // each node at rest
+        for (size_t i = 0; i < N; i++) at[i] = {rig.world[i][9], rig.world[i][10], rig.world[i][11]};
+        std::vector<double> out(N, 0);              // how far each node's own points reach from it
         double reach = 0;
-        bool bad = false;
+        bool bad = false, any = false;
         auto point = [&](const double p[3], int node) {   // (a point at rest, object space, moved by `node`)
             if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) { bad = true; return; }
-            double d = std::hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]);
-            if (animated && node >= 0 && (size_t)node < N)
-                d = std::max(d, chain[(size_t)node] + std::hypot(p[0] - at[(size_t)node][0], p[1] - at[(size_t)node][1], p[2] - at[(size_t)node][2]));
-            reach = std::max(reach, d);
+            any = true;
+            reach = std::max(reach, std::hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]));
+            if (node >= 0 && (size_t)node < N)
+                out[(size_t)node] = std::max(out[(size_t)node], std::hypot(p[0] - at[(size_t)node][0], p[1] - at[(size_t)node][1], p[2] - at[(size_t)node][2]));
         };
         // the model: every geometry's vertices (object space at rest), on their first node
         const tagfile::Block geos = mt.root().block("geometries");
@@ -9114,11 +9117,11 @@ static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps) {
                 }
             }
         }
-        if (reach <= 0) continue;   // (no plain vertices to judge by: left as made)
-        auto placed = [&](int node, const double l[3], double out[3]) {
-            if (node < 0 || (size_t)node >= N) { out[0] = l[0]; out[1] = l[1]; out[2] = l[2]; return; }
+        if (!any) continue;   // (no plain vertices to judge by: left as made)
+        auto placed = [&](int node, const double l[3], double o[3]) {
+            if (node < 0 || (size_t)node >= N) { o[0] = l[0]; o[1] = l[1]; o[2] = l[2]; return; }
             const auto &m = rig.world[(size_t)node];
-            for (int k = 0; k < 3; k++) out[k] = m[k * 3] * l[0] + m[k * 3 + 1] * l[1] + m[k * 3 + 2] * l[2] + m[9 + k];
+            for (int k = 0; k < 3; k++) o[k] = m[k * 3] * l[0] + m[k * 3 + 1] * l[1] + m[k * 3 + 2] * l[2] + m[9 + k];
         };
         // its markers (node space)
         const tagfile::Block regions = mt.root().block("regions");
@@ -9153,27 +9156,90 @@ static void fit_bounding_radii(Job &job, const std::vector<std::string> &deps) {
                     }
             }
         }
+        // its animations: every frame of each, each node as far from its parent as the frame (on top of its rest pose,
+        // for an overlay: a device's are) can put it, whichever way they turn, and its own points out from there
+        int frames = 0;
+        if (!bad && !graph.empty()) {
+            tagfile::Tag gt;
+            const fs::path go = job.owner(graph);
+            if (go.empty() || !gt.load(go / from_u8(graph))) continue;
+            std::vector<int> parent(N, -1);
+            std::vector<double> rest_len(N, 0), len(N, 0), grow(N, 1);   // a node's distance from its parent, at rest and at most
+            for (size_t i = 0; i < N; i++) {
+                parent[i] = (int)nodes[i].num("parent node index");
+                rest_len[i] = std::hypot(nodes[i].num("default translation", 0), nodes[i].num("default translation", 1),
+                                         nodes[i].num("default translation", 2));
+                len[i] = rest_len[i];
+            }
+            const tagfile::Block anims = gt.root().block("animations");
+            for (size_t a = 0; a < anims.size() && !bad; a++) {
+                tagfile::Elem e = anims[a];
+                const bool overlay = e.integer("type") == 1;
+                animcomp::Clip clip;
+                clip.frames = (int)e.integer("frame count");
+                clip.nodes = (int)e.integer("node count");
+                if (clip.frames <= 0) continue;
+                if (clip.nodes != (int)N) { bad = true; break; }
+                for (int k = 0; k < 2; k++) {
+                    clip.rot[k] = (uint32_t)e.integer("node rotation flag data", k);
+                    clip.tr[k] = (uint32_t)e.integer("node transform flag data", k);
+                    clip.sc[k] = (uint32_t)e.integer("node scale flag data", k);
+                }
+                const std::string fd = e.data("frame data"), def = e.data("default data");
+                const size_t off = (size_t)e.integer("offset to compressed data");
+                bool ok;
+                if (e.integer("flags") & 1)
+                    ok = (off > 0 && off <= fd.size() && animcomp::decode_tag_frames(def, fd.substr(0, off), clip)) ||
+                         (off <= fd.size() && animcomp::decode_compressed(fd.substr(off), clip));
+                else
+                    ok = animcomp::decode_tag_frames(def, fd, clip);
+                if (!ok) { bad = true; break; }
+                for (int f = 0; f < clip.frames; f++)
+                    for (size_t n = 0; n < N; n++) {
+                        const animcomp::Pose &p = clip.at(f, (int)n);
+                        const double t = std::hypot(p.t[0], p.t[1], p.t[2]);
+                        len[n] = std::max(len[n], overlay ? rest_len[n] + t : t);
+                        grow[n] = std::max(grow[n], std::fabs(p.s) * (overlay ? 1.0 : 1.0));
+                        if (!std::isfinite(len[n]) || !std::isfinite(grow[n])) bad = true;
+                    }
+                frames += clip.frames;
+            }
+            if (!bad && frames) {
+                std::vector<double> farthest(N, 0), most_scale(N, 1);   // how far each node can get from the centre, its scale at most
+                for (size_t n = 0; n < N; n++) {   // (parents come first in a model's nodes)
+                    const int pa = parent[n];
+                    if (pa < 0 || pa >= (int)n) {
+                        most_scale[n] = grow[n];
+                        farthest[n] = std::hypot(c[0], c[1], c[2]) + len[n];
+                    } else {
+                        most_scale[n] = most_scale[(size_t)pa] * grow[n];
+                        farthest[n] = farthest[(size_t)pa] + most_scale[(size_t)pa] * len[n];
+                    }
+                    reach = std::max(reach, farthest[n] + out[n] * most_scale[n]);
+                }
+            }
+        }
         if (bad) continue;
         const double fit = reach * 1.05 + 0.05;
         if (!(old_r > fit * 2 && old_r - fit > 1)) continue;
         const fs::path ed = editable_owner(job, dep);
-        tagfile::EditTag w;
-        if (ed.empty() || !w.load(ed / from_u8(dep))) continue;
-        tagfile::set_num(w.root(), "bounding radius", fit);
-        if (!w.save(ed / from_u8(dep))) continue;
+        tagfile::EditTag wt;
+        if (ed.empty() || !wt.load(ed / from_u8(dep))) continue;
+        tagfile::set_num(wt.root(), "bounding radius", fit);
+        if (!wt.save(ed / from_u8(dep))) continue;
         job.fitted_radii.insert(dep);
-        char b[64];
-        snprintf(b, sizeof b, " %.0f -> %.1f", old_r, fit);
-        fitted.push_back(fs::path(from_u8(dep)).stem().u8string() + b);
-        if (old_r - fit > saved_most) { saved_most = old_r - fit; most = fitted.back(); }
+        char b[96];
+        snprintf(b, sizeof b, " %.0f -> %.1f%s", old_r, fit, frames ? " (animated)" : "");
+        fitted.push_back(fs::path(from_u8(dep)).filename().u8string() + b);
     }
     if (fitted.empty()) return;
     std::string list = fitted[0];
     for (size_t i = 1; i < fitted.size() && i < 10; i++) list += ", " + fitted[i];
     if (fitted.size() > 10) list += " and " + std::to_string(fitted.size() - 10) + " more";
     job.note("[scenery] fitted the bounding radius of " + std::to_string(fitted.size()) + " scenery object" + (fitted.size() == 1 ? "" : "s") +
-             " to what it is (its model, collision and markers; the game culls, lists and tests collision by it, so ones "
-             "reaching far past the object cost every vehicle and shot near them; world units): " + list);
+             " and devices to what they are (model, collision, markers, and a device's parts in every frame of its "
+             "animations; the game culls, lists and tests collision by it, so ones reaching far past the object cost every "
+             "vehicle and shot near them; world units): " + list);
 }
 
 void xbox_content_passes(Job &job) {
