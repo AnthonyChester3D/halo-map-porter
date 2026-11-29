@@ -3376,3 +3376,10 @@ Settings:   %APPDATA%\HaloMapPorter\settings.ini
 Cache:      %LOCALAPPDATA%\HaloMapPorter\ (the LOD library is in it too,
             unless you moved it)
 Uninstall:  delete this folder and the two folders above.
+From 1.233:
+  - A batch's Perfect Conversion pair checks no longer mix up each
+    other's allowances: maps converted at the same time each check with
+    their own list of what was changed on purpose (bounding radii
+    fitted, vehicles' collision made lighter, clusters merged). Before,
+    a map whose check started just after another's could count its
+    fitted radii as differences and not link (No Remorse).

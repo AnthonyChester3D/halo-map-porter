@@ -12,9 +12,9 @@
 
 namespace pairs {
 
-static bool g_cluster_changes = false;   // (allow_cluster_changes)
+static thread_local bool g_cluster_changes = false;   // (allow_cluster_changes)
 void allow_cluster_changes(bool on) { g_cluster_changes = on; }
-static std::set<std::string> g_reshaped_collision, g_fitted_radii;   // (allow_reshaped: tag keys, as compare's)
+static thread_local std::set<std::string> g_reshaped_collision, g_fitted_radii;   // (allow_reshaped: tag keys, as compare's; per thread: a batch checks maps at once)
 static std::string pair_key(std::string t) {
     for (auto &c : t) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
     return t;
@@ -389,7 +389,7 @@ static bool same_copy(const std::string &va, const std::string &vb) {
 }
 
 // The Custom Edition map's models with no nodes (empty: nothing of them drawn), found before the tags are compared.
-static std::set<std::string> g_empty_models;
+static thread_local std::set<std::string> g_empty_models;
 
 void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Result &r, std::set<std::string> &hit,
              const std::function<bool(const std::string &)> &ce_has) {
