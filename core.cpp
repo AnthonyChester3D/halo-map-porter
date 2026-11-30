@@ -16855,6 +16855,160 @@ static void pc_user_scripts(Job &job, const std::string &scenario) {
     job.extra = {"-d", u8(sdata), "-S", "data"};
 }
 
+// Config::xbox_stagger_ai: a campaign level's fights the scripts bring in at once (an (ai_place ...), or several side by
+// side with nothing between) with more than Bungie's most at once: its squads at Legendary's counts up to kMostAtOnce
+// come in as the script says; each of the rest
+// in a script of its own (dormant, woken there) once the encounter's living count leaves room for it, so every one
+// still comes and it reads as reinforcements. Flood infection forms count a quarter each (tiny, dying at a touch; Bungie
+// sends them by the hundred: c10's 288). Bungie places whole encounters of up to 41 to 56 (c20, d20, c40's Flood,
+// d40); their Covenant fights 17 at most. A squad waits while the encounter has none alive (erased by a cutscene, or not
+// yet in), so an erased fight stays erased. Not in a script that runs a cutscene (cinematic_start, the camera, recorded
+// animations): its actors are needed at once. An encounter is split into its squads only when they all have names of
+// their own (the script places each by "encounter/squad"); else it comes as one. The scenario isn't changed, only the Xbox build's scripts (xbox_data).
+static void stagger_encounters(Job &job) {
+    const int kMostAtOnce = 48;
+    if (!job.cfg.xbox_stagger_ai || !scenario_is_campaign(job)) return;
+    const fs::path xdata = job.work / "xbox_data";
+    std::error_code ec;
+    if (!fs::exists(xdata, ec)) return;
+    const std::string scen = job.scenario + ".scenario";
+    const fs::path sdir = job.owner(scen);
+    if (sdir.empty()) return;
+    tagfile::Tag t;
+    if (!t.load(sdir / from_u8(scen))) return;
+    struct Squad { std::string name; int count; };   // (count: at Legendary, infection forms a quarter each)
+    struct Fight { std::string name; std::vector<Squad> squads; int total = 0, actors = 0; bool named = false; };
+    std::vector<bool> infection;   // (the actor palette: which are Flood infection forms, tiny and dying at a touch)
+    {
+        const tagfile::Block pal = t.root().block("actor palette");
+        for (size_t i = 0; i < pal.size(); i++) infection.push_back(hsc::lower(pal[i].ref("reference")).find("infection") != std::string::npos);
+    }
+    std::map<std::string, Fight> fights;   // (by lowercase name; named: every squad named and different, so each can be placed)
+    const tagfile::Block enc = t.root().block("encounters");
+    for (size_t i = 0; i < enc.size(); i++) {
+        Fight f;
+        f.name = enc[i].str("name");
+        bool named = !f.name.empty();
+        std::set<std::string> seen;
+        const tagfile::Block sq = enc[i].block("squads");
+        for (size_t k = 0; k < sq.size(); k++) {
+            if ((int)sq[k].integer("flags") & 1) continue;   // (unused)
+            const int n = (int)sq[k].integer("insane diff count");
+            if (n <= 0 && (int)sq[k].integer("normal diff count") <= 0) continue;
+            const long long at = sq[k].integer("actor type");
+            const bool tiny = at >= 0 && (size_t)at < infection.size() && infection[(size_t)at];
+            Squad q{sq[k].str("name"), tiny ? (std::max(0, n) + 3) / 4 : std::max(0, n)};
+            if (q.name.empty() || !seen.insert(hsc::lower(q.name)).second || q.name.find('/') != std::string::npos) named = false;
+            f.total += q.count;
+            f.actors += std::max(0, n);
+            f.squads.push_back(q);
+        }
+        f.named = named;
+        fights[hsc::lower(f.name)] = f;
+    }
+    if (fights.empty()) return;
+    auto quoted = [](const std::string &n) { return n.find(' ') != std::string::npos ? "\"" + n + "\"" : n; };
+    int waves = 0;
+    std::vector<std::string> done;   // (each staggered: how)
+    std::vector<fs::path> files;
+    for (auto &e : fs::recursive_directory_iterator(xdata, ec))
+        if (e.is_regular_file(ec) && hsc::lower(e.path().extension().u8string()) == ".hsc") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    for (auto &file : files) {
+        std::string text;
+        {
+            std::ifstream f(file, std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        std::vector<hsc::Node> top;
+        size_t i = 0;
+        if (!hsc::parse(text, i, top, false)) continue;
+        std::vector<std::pair<size_t, size_t>> spans;   // (the runs of placements: where)
+        std::vector<std::string> with, scripts;         // (each one's replacement; the scripts added)
+        // (what one (ai_place x) brings: its pieces, each placeable on its own: a named encounter's squads, else as it is)
+        struct Piece { std::string ai, enc; int count; };
+        auto pieces_of = [&](const hsc::Node &call, std::vector<Piece> &out) {
+            std::string a = call.kids[1].atom;
+            if (a.size() >= 2 && a.front() == '"') a = a.substr(1, a.size() - 2);
+            const size_t sl = a.find('/');
+            auto f = fights.find(hsc::lower(a.substr(0, sl)));
+            if (f == fights.end()) { out.push_back({call.kids[1].atom, "", 0}); return; }
+            if (sl != std::string::npos) {
+                int n = 0;
+                for (auto &q : f->second.squads) if (hsc::lower(q.name) == hsc::lower(a.substr(sl + 1))) n = q.count;
+                out.push_back({call.kids[1].atom, f->second.name, n});
+            } else if (!f->second.named || f->second.squads.size() < 2) {
+                out.push_back({call.kids[1].atom, f->second.name, f->second.total});
+            } else
+                for (auto &q : f->second.squads) out.push_back({quoted(f->second.name + "/" + q.name), f->second.name, q.count});
+        };
+        auto is_place = [](const hsc::Node &n) {
+            return n.list && n.kids.size() == 2 && !n.kids[0].list && hsc::lower(n.kids[0].atom) == "ai_place" && !n.kids[1].list;
+        };
+        std::function<void(const hsc::Node &)> walk = [&](const hsc::Node &n) {
+            if (!n.list) return;
+            // (a run of placements side by side, one after another with nothing between: one fight)
+            for (size_t k = 0; k < n.kids.size();) {
+                if (!is_place(n.kids[k])) { walk(n.kids[k]); k++; continue; }
+                size_t e = k;
+                while (e < n.kids.size() && is_place(n.kids[e])) e++;
+                std::vector<Piece> ps;
+                for (size_t c = k; c < e; c++) pieces_of(n.kids[c], ps);
+                int total = 0, actors = 0;
+                for (auto &p : ps) total += p.count;
+                std::set<std::string> encs;
+                for (auto &p : ps) if (!p.enc.empty()) encs.insert(p.enc);
+                for (auto &en : encs) actors += fights[hsc::lower(en)].actors;
+                size_t first = 0;
+                int at = 0;
+                for (; first < ps.size(); first++) {
+                    if (first > 0 && at + ps[first].count > kMostAtOnce) break;
+                    at += ps[first].count;
+                }
+                if (total > kMostAtOnce && first < ps.size() && !encs.empty()) {
+                    std::string living;   // (every encounter the run places: how many of them are alive)
+                    for (auto &en : encs) living += " (ai_living_count " + quoted(en) + ")";
+                    living = encs.size() == 1 ? living.substr(1) : "(+" + living + ")";
+                    std::string now = "(begin";
+                    for (size_t p = 0; p < first; p++) now += " (ai_place " + ps[p].ai + ")";
+                    std::string later;
+                    for (size_t p = first; p < ps.size(); p++)
+                        later += "\n    (sleep_until (and (> " + living + " 0) (<= " + living + " " + std::to_string(std::max(1, kMostAtOnce - ps[p].count)) +
+                                 ")) 1)\n    (ai_place " + ps[p].ai + ")";
+                    const std::string script = "hmp_wave_" + std::to_string(++waves);
+                    now += " (wake " + script + "))";
+                    std::string names;
+                    for (auto &en : encs) names += (names.empty() ? "" : " + ") + en;
+                    scripts.push_back("\n; Halo Map Porter: " + names + " (" + std::to_string(actors) + " at Legendary) come in as the ones before fall (Bungie's most at once: " +
+                                      std::to_string(kMostAtOnce) + ")\n(script dormant " + script + later + "\n)\n");
+                    spans.push_back({n.kids[k].b, n.kids[e - 1].e});
+                    with.push_back(now);
+                    done.push_back(names + " " + std::to_string(actors) + (actors != total ? " (" + std::to_string(total) + " counting infection forms a quarter)" : std::string()) +
+                                   " > " + std::to_string(at) + " then " + std::to_string(ps.size() - first) + (ps.size() - first == 1 ? " squad" : " squads") + " as they fall");
+                }
+                k = e;
+            }
+        };
+        for (auto &n : top) {   // (not a cutscene's: its actors are needed at once, for the shots)
+            const std::string body = hsc::lower(text.substr(n.b, n.e - n.b));
+            if (body.find("cinematic_start") != std::string::npos || body.find("camera_set") != std::string::npos ||
+                body.find("camera_control") != std::string::npos || body.find("recording_play") != std::string::npos) continue;
+            walk(n);
+        }
+        if (spans.empty()) continue;
+        for (size_t s = spans.size(); s-- > 0;) text.replace(spans[s].first, spans[s].second - spans[s].first, with[s]);
+        for (auto &sc : scripts) text += sc;
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+    }
+    if (done.empty()) return;
+    std::string list;
+    for (auto &how : done) list += (list.empty() ? "" : ", ") + how;
+    job.note("[ai] staggered " + std::to_string(done.size()) + (done.size() == 1 ? " fight" : " fights") +
+             " the scripts bring in whole with more than Bungie's most at once (" + std::to_string(kMostAtOnce) +
+             " at Legendary, infection forms a quarter each; their biggest Flood fights 41 to 56, Covenant 17): the first squads come in as the level's scripts say, "
+             "the rest one squad at a time as those fall, so every one still comes (Legendary's counts): " + list);
+}
+
 // Campaign levels (campaign.hpp): its opening and closing cutscenes found in its scripts (the Xbox build's, in the work
 // folder's xbox_data) and reported; with Config::campaign_split, this conversion's piece made: the level without
 // them, or one of them on its own. The scenario is cut down to what the piece uses (campaign::strip_scenario).
@@ -17723,6 +17877,7 @@ bool prepare_for_xbox(Job &job, std::string &err) {
         campaign_apply(job);   // (a campaign level: its cutscenes, split off when asked)
         job.watch("splitting the campaign level");
         if (!job.campaign_error.empty()) { err = job.campaign_error; return false; }
+        stagger_encounters(job);   // (a campaign level's biggest fights: Config::xbox_stagger_ai)
         if (!job.analysis) note_script_tricks(job, xsrc);
     }
 

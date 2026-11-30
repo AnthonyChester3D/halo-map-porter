@@ -3406,3 +3406,17 @@ From 1.235:
     pack after them, by folder name. Written as each map is converted
     and at the end of every batch (so packs made before get one too).
     An order.txt with # notes of its own is left as it is.
+From 1.236:
+  - Campaign levels' biggest fights are staggered for the Xbox: where
+    the scripts bring in more than Bungie's most at once (48 at
+    Legendary, Flood infection forms a quarter each; Bungie's biggest
+    Flood fights are 41 to 56, their Covenant ones 17 at most) with an
+    (ai_place ...) or several side by side, the first squads up to 48
+    come in as the scripts say and the rest one squad at a time as
+    those fall (a small script of its own waits for the room), so every
+    one of them still comes. A squad waits while none of the fight is
+    alive (a cutscene erased it), and cutscenes' own placements stay as
+    they are. Only the Xbox build's scripts change, never the scenario.
+    The log's [ai] line lists each fight staggered. Operation
+    Purgepoint: 10 fights in 6 levels (Andrania's sts4 70, Establishment
+    76, Captured 71, Detonate's Flood); Autumn Raven: none.

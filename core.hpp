@@ -82,6 +82,10 @@ struct Config {
     // out (0 none), evenly through each; 100 Bungie's most for each one's size (lod.hpp fit_cards). A model's own choice in
     // the LODs window comes first.
     int xbox_foliage_cards = 0;
+    // Campaign levels: a fight the scripts place whole (ai_place <encounter>) with more than Bungie's most at once (48 at
+    // Legendary) is staggered: its first squads up to that come in, the rest one squad at a time as those fall, so no more
+    // are alive at once than in Bungie's busiest fights and every one still comes (core.cpp stagger_encounters).
+    bool xbox_stagger_ai = true;
     // Store the map's animations (its own and the Xbox's it uses) the way Bungie stored the Xbox's cinematics: as
     // keyframes ("compressed", animcomp.hpp), about half the tag memory for first-person animations, a quarter less
     // for characters. 0 as made; 1 compress (every bone within the rounding the Xbox's 6-byte rotations make anyway);
