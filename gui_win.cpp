@@ -17,6 +17,7 @@
 #include <new>
 #include <cstring>
 #include <mutex>
+#include <climits>
 #include <set>
 #include <fstream>
 #include <regex>
@@ -117,7 +118,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.234"
+#define HMP_VERSION L"1.235"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3290,6 +3291,74 @@ static fs::path latest_output_folder(const fs::path &in) {
     }
     return out.empty() ? out : out.parent_path();
 }
+// A pack's order.txt (the menu order of its maps on the Xbox), for a pack of an MCC mod's maps: the order the mod lists
+// them in (CampaignInfo.json's levels first to last, then ModInfo.json's multiplayer maps), each map's source found by
+// the conversions list; what isn't one of its after, by folder name. Written when one of the pack's maps comes from a
+// mod that lists its maps, and order.txt isn't there, is this one's, or is a plain list (one with # notes of its own
+// stays as it is).
+static void write_pack_order(const fs::path &pack) {
+    static std::mutex one_at_a_time;   // (a batch's maps finish at once)
+    std::lock_guard<std::mutex> g1(one_at_a_time);
+    std::error_code ec;
+    if (!fs::is_directory(pack, ec) || lower(pack.parent_path().filename().wstring()) != L"copy to xbox maps") return;
+    std::map<std::wstring, fs::path> source;   // (a map's output, lowercase: what it was made from; the latest)
+    {
+        std::lock_guard<std::mutex> g(g_history_lock);
+        std::ifstream f(history_file(), std::ios::binary);
+        std::string line;
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            const size_t t = line.find('\t');
+            if (t != std::string::npos) source[lower(W(line.substr(t + 1)))] = fs::path(W(line.substr(0, t)));
+        }
+    }
+    struct Item { std::wstring folder; int rank; };
+    std::vector<Item> items;
+    std::map<std::wstring, std::vector<std::vector<std::string>>> orders;   // (by mod folder)
+    bool any = false;
+    for (auto &de : fs::directory_iterator(pack, ec)) {
+        if (!de.is_directory(ec)) continue;
+        fs::path map;
+        for (auto &f : fs::directory_iterator(de.path(), ec))
+            if (f.is_regular_file(ec) && lower(f.path().extension().wstring()) == L".map") { map = f.path(); break; }
+        if (map.empty()) continue;
+        Item it{de.path().filename().wstring(), INT_MAX};
+        auto src = source.find(lower(map.wstring()));
+        if (src != source.end()) {
+            const fs::path mod = mapcard::mcc_mod_root(src->second);
+            if (!mod.empty()) {
+                auto o = orders.find(lower(mod.wstring()));
+                if (o == orders.end()) o = orders.emplace(lower(mod.wstring()), mapcard::mcc_mod_order(mod)).first;
+                const std::string stem = N(lower(src->second.stem().wstring()));
+                for (size_t k = 0; k < o->second.size() && it.rank == INT_MAX; k++)
+                    for (auto &n : o->second[k]) if (n == stem) { it.rank = (int)k; any = true; break; }
+            }
+        }
+        items.push_back(it);
+    }
+    if (!any) return;
+    const fs::path file = pack / L"order.txt";
+    const std::string mark = "(Halo Map Porter wrote this: the order the mod lists its maps in)";
+    if (fs::exists(file, ec)) {
+        std::ifstream f(file, std::ios::binary);
+        std::string line;
+        while (std::getline(f, line))
+            if (!line.empty() && line[0] == '#' && line.find(mark) == std::string::npos) return;   // (notes of its own: someone's)
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+        return a.rank != b.rank ? a.rank < b.rank : lower(a.folder) < lower(b.folder);
+    });
+    std::string txt = "# " + N(pack.filename().wstring()) + " - the order its maps appear in the menu " + mark + "\r\n";
+    for (auto &i : items) txt += N(i.folder) + "\r\n";
+    std::string was;
+    {
+        std::ifstream f(file, std::ios::binary);
+        was.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    if (was == txt) return;
+    std::ofstream o(file, std::ios::binary | std::ios::trunc);
+    o << txt;
+}
 static void remember_conversion(const fs::path &in, const fs::path &out) {
     {
         std::lock_guard<std::mutex> g(g_history_lock);
@@ -3299,6 +3368,7 @@ static void remember_conversion(const fs::path &in, const fs::path &out) {
         f << N(in.wstring()) << '\t' << N(out.wstring()) << '\n';
     }
     write_qc(in, out.parent_path());
+    write_pack_order(out.parent_path().parent_path());
 }
 // Which map each level file a conversion leaves (levels\<scenario>.lsh, the Level window's) was made from: the
 // Showcase window opens on it at once instead of measuring the map again ("input\tlevel file", newest last; a file
@@ -4258,6 +4328,12 @@ static void open_batch() {
                                (failed ? L", " + std::to_wstring(failed) + L" failed" : L"") +
                                (done < (int)jobs->size() ? L", stopped before " + std::to_wstring(jobs->size() - done) + L" more" : L"") + L".";
             batchui::done(sum);
+            // (every pack of an MCC mod's maps gets its menu order, packs made before this version too: write_pack_order)
+            if (!layout.root.empty()) {
+                std::error_code ec;
+                for (auto &de : fs::directory_iterator(layout.maps(), ec))
+                    if (de.is_directory(ec)) write_pack_order(de.path());
+            }
             // The batch report: each map's result, where it went and why it failed (beside the pack folders).
             if (!layout.root.empty() && !report.empty()) {
                 auto q = [](std::string v) {

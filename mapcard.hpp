@@ -121,6 +121,9 @@ bool import_card(const fs::path &card_dir, const fs::path &map_file, bool in_map
 // item's folder, else empty. mcc_mod_title: the item's own title (ModInfo.json), "" when it has none.
 fs::path mcc_mod_root(const fs::path &map_file);
 std::string mcc_mod_title(const fs::path &mod_root);
+// The order an MCC mod lists its maps in: CampaignInfo.json's CampaignMaps (its levels, first to last), then ModInfo.json's
+// MultiplayerMaps. Each as the names a map file of it has (lowercase stems): its .json's ScenarioFile's, and the .json's own.
+std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &mod_root);
 bool import_mcc_mod_card(const fs::path &card_dir, const fs::path &map_file, const std::string &default_name,
                          std::string &what);
 // A map from a downloaded maps catalog: a .csv in the map's folder or one of the six above it, with the columns "Map

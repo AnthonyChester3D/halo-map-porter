@@ -3398,3 +3398,11 @@ From 1.234:
     stays as made: every one of Bungie's own does. Lower-detail versions
     lose the same share. The log's [foliage] line names each one with
     its cards and layers before and after.
+From 1.235:
+  - A pack of an MCC mod's maps (a Steam Workshop campaign's levels, or
+    its multiplayer maps) gets an order.txt, so its levels appear on the
+    Xbox in the mod's own order: CampaignInfo.json's levels first to
+    last, then ModInfo.json's multiplayer maps; anything else in the
+    pack after them, by folder name. Written as each map is converted
+    and at the end of every batch (so packs made before get one too).
+    An order.txt with # notes of its own is left as it is.

@@ -814,6 +814,26 @@ std::string mcc_mod_title(const fs::path &mod_root) {
     return card_text(mod_text(mod.get("Title")), true, NAME_MAX);
 }
 
+std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &root) {
+    std::vector<std::vector<std::string>> out;
+    JVal mod, campaign;
+    read_json(root / "ModInfo.json", mod);
+    read_json(root / "CampaignInfo.json", campaign);
+    const JVal *gm = mod.get("GameModContents");
+    for (const JVal *list : {campaign.get("CampaignMaps"), gm ? gm->get("MultiplayerMaps") : nullptr})
+        if (list && list->t == JVal::ARR)
+            for (auto &e : list->a) {
+                if (e.t != JVal::STR) continue;
+                std::vector<std::string> names;
+                const fs::path p = mod_file(root, e.s);
+                names.push_back(lower8(fs::u8path(e.s).stem().u8string()));
+                JVal j;
+                if (!p.empty() && read_json(p, j))
+                    if (const JVal *sf = j.get("ScenarioFile"); sf && sf->t == JVal::STR) names.push_back(scenario_stem(sf->s));
+                out.push_back(names);
+            }
+    return out;
+}
 bool import_mcc_mod_card(const fs::path &dir, const fs::path &map_file, const std::string &default_name, std::string &what) {
     std::error_code ec;
     fs::path root = mcc_mod_root(map_file);
