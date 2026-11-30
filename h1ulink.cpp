@@ -1,5 +1,6 @@
 // Halo Map Porter - the link file Halo 1 Unlimited reads for a linked Custom Edition / Xbox pair (h1ulink.hpp).
 #include "h1ulink.hpp"
+#include "mapcard.hpp"
 #include "inflate.hpp"
 
 #include <algorithm>
@@ -222,8 +223,8 @@ std::string link_text(const Link &l, std::string &why) {
     std::string s = "h1u-link 1\ntool " + l.tool + "\n";
     if (l.mcc) {
         s += "# the two files: the name each game knows the map by; the MCC map's content SHA-256 (with the resource files it\n"
-             "# reads), metadata SHA-256 (-) and checksum; the Xbox map's size in bytes and hash\n";
-        s += "mcc  " + l.ce_name + "   " + sha + "   -   " + sum + "\n";
+             "# reads), its package's metadata SHA-256 (- without a ModInfo.json) and checksum; the Xbox map's size in bytes and hash\n";
+        s += "mcc  " + l.ce_name + "   " + sha + "   " + mcc_metadata_sha(pc) + "   " + sum + "\n";
     } else {
         s += "# the two files: the name each game knows the map by, its size in bytes and its hash\n";
         s += "ce   " + l.ce_name + "   " + std::to_string(ce_size) + "   " + ce_hash + "\n";
@@ -364,6 +365,25 @@ std::string sha256_hex(const std::string &bytes) {
     Sha256 s;
     s.add(bytes.data(), bytes.size());
     return s.done();
+}
+
+std::string mcc_metadata_sha(const fs::path &map) {
+    const fs::path root = mapcard::mcc_mod_root(map);
+    if (root.empty()) return "-";
+    const auto files = mapcard::mcc_metadata_files(root, map.stem().u8string());
+    if (files.empty()) return "-";
+    std::string bytes = "MCC package metadata 1";
+    for (auto &[path, file] : files) {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return "-";
+        const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        bytes += path;
+        bytes += '\0';
+        const uint32_t n = (uint32_t)data.size();
+        for (int k = 0; k < 4; k++) bytes += (char)((n >> (8 * k)) & 0xFF);
+        bytes += data;
+    }
+    return sha256_hex(bytes);
 }
 
 uint32_t map_version(const fs::path &map) {

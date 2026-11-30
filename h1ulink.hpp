@@ -67,6 +67,12 @@ uint32_t map_version(const std::filesystem::path &map);
 bool mcc_ids(const std::filesystem::path &map, const std::vector<Resource> &resources, std::string &sha,
              std::string &checksum, std::string &why);
 
+// An MCC map's package metadata SHA-256 for its link's mcc line (64 hex; OpenCE's mcc_share_metadata_digest): of
+// "MCC package metadata 1", then for each of mapcard::mcc_metadata_files (ModInfo.json and the level's map JSON, sorted
+// by path): its path lowercased with '/', a NUL, its size (4 bytes, little-endian) and its bytes. "-" when the package
+// has no ModInfo.json or the level isn't one of its multiplayer maps.
+std::string mcc_metadata_sha(const std::filesystem::path &map);
+
 // SHA-256 of a byte string, 64 hex.
 std::string sha256_hex(const std::string &bytes);
 

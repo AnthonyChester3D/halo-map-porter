@@ -834,6 +834,33 @@ std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &root) {
             }
     return out;
 }
+std::vector<std::pair<std::string, fs::path>> mcc_metadata_files(const fs::path &root, const std::string &level) {
+    std::vector<std::pair<std::string, fs::path>> out;
+    std::error_code ec;
+    if (!fs::is_regular_file(root / "ModInfo.json", ec)) return out;
+    JVal mod;
+    if (!read_json(root / "ModInfo.json", mod)) return out;
+    const JVal *gm = mod.get("GameModContents");
+    const JVal *list = gm ? gm->get("MultiplayerMaps") : nullptr;
+    if (!list || list->t != JVal::ARR) return out;
+    const std::string want = lower8(level);
+    for (auto &e : list->a) {
+        if (e.t != JVal::STR) continue;
+        const fs::path p = mod_file(root, e.s);
+        JVal j;
+        if (p.empty() || !read_json(p, j)) continue;
+        const JVal *sf = j.get("ScenarioFile");
+        if (!sf || sf->t != JVal::STR || scenario_stem(sf->s) != want) continue;
+        std::string rel = e.s;
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+        out.push_back({"modinfo.json", root / "ModInfo.json"});
+        out.push_back({lower8(rel), p});
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    return out;
+}
 bool import_mcc_mod_card(const fs::path &dir, const fs::path &map_file, const std::string &default_name, std::string &what) {
     std::error_code ec;
     fs::path root = mcc_mod_root(map_file);

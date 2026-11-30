@@ -124,6 +124,11 @@ std::string mcc_mod_title(const fs::path &mod_root);
 // The order an MCC mod lists its maps in: CampaignInfo.json's CampaignMaps (its levels, first to last), then ModInfo.json's
 // MultiplayerMaps. Each as the names a map file of it has (lowercase stems): its .json's ScenarioFile's, and the .json's own.
 std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &mod_root);
+// The files an MCC package's metadata SHA-256 covers for one multiplayer level (OpenCE's mcc_share_metadata_digest):
+// ModInfo.json and the level's map JSON (the GameModContents.MultiplayerMaps entry whose ScenarioFile is `level`, a
+// map file's stem), each as (its path in the package lowercased with '/', the file), sorted by that path. None when
+// the package has no ModInfo.json, or the level isn't one of its multiplayer maps.
+std::vector<std::pair<std::string, fs::path>> mcc_metadata_files(const fs::path &mod_root, const std::string &level);
 bool import_mcc_mod_card(const fs::path &card_dir, const fs::path &map_file, const std::string &default_name,
                          std::string &what);
 // A map from a downloaded maps catalog: a .csv in the map's folder or one of the six above it, with the columns "Map

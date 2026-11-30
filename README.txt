@@ -3439,3 +3439,15 @@ From 1.238:
     counts as a simpler version only with no more triangles and, for
     high and medium, the same box (each side within a quarter of the
     model's size). Every one of Bungie's models counts as before.
+From 1.239:
+  - An MCC map's link (.mcc.h1ulink) writes its package's metadata
+    SHA-256 in the mcc line's 4th field, in place of "-", so OpenCE PCs
+    with the Workshop package are let into an H1U server hosting the
+    Xbox port (OpenCE compares it with the content hash and checksum).
+    It's OpenCE's mcc_share_metadata_digest for a multiplayer level:
+    SHA-256 of "MCC package metadata 1", then ModInfo.json and the
+    level's map JSON (the MultiplayerMaps entry whose ScenarioFile is
+    the level), sorted by lowercased path, each as its path, a NUL, its
+    size (4 bytes, little-endian) and its bytes. Still "-" for a
+    package with no ModInfo.json, or a level that isn't one of its
+    multiplayer maps (a campaign's).
