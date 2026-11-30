@@ -124,11 +124,18 @@ std::string mcc_mod_title(const fs::path &mod_root);
 // The order an MCC mod lists its maps in: CampaignInfo.json's CampaignMaps (its levels, first to last), then ModInfo.json's
 // MultiplayerMaps. Each as the names a map file of it has (lowercase stems): its .json's ScenarioFile's, and the .json's own.
 std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &mod_root);
-// The files an MCC package's metadata SHA-256 covers for one multiplayer level (OpenCE's mcc_share_metadata_digest):
-// ModInfo.json and the level's map JSON (the GameModContents.MultiplayerMaps entry whose ScenarioFile is `level`, a
-// map file's stem), each as (its path in the package lowercased with '/', the file), sorted by that path. None when
-// the package has no ModInfo.json, or the level isn't one of its multiplayer maps.
-std::vector<std::pair<std::string, fs::path>> mcc_metadata_files(const fs::path &mod_root, const std::string &level);
+// The files an MCC package's metadata SHA-256 covers for one level (OpenCE build 405's metadata_plan): ModInfo.json
+// (its Engine "Halo1"); with GameModContents.HasCampaign, CampaignInfo.json and every mission's JSON (its CampaignMaps:
+// 1 to 64, each with a ScenarioFile, CampaignMapKind Default if given, names different); and a level that isn't a
+// mission its own MultiplayerMaps JSON. Exactly one JSON must be the level (its ScenarioFile's last part, any case).
+// Each as (its path in the package lowercased with '/', the file), sorted by that path. kZero: no ModInfo.json nor
+// CampaignInfo.json (the digest is zeros: "-"); kNone: OpenCE gives the level no identity (why), so no link can work.
+struct MetadataFiles {
+    enum State { kZero, kFiles, kNone } state = kNone;
+    std::vector<std::pair<std::string, fs::path>> files;
+    std::string why;
+};
+MetadataFiles mcc_metadata_files(const fs::path &mod_root, const std::string &level);
 bool import_mcc_mod_card(const fs::path &card_dir, const fs::path &map_file, const std::string &default_name,
                          std::string &what);
 // A map from a downloaded maps catalog: a .csv in the map's folder or one of the six above it, with the columns "Map

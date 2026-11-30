@@ -3451,3 +3451,16 @@ From 1.239:
     size (4 bytes, little-endian) and its bytes. Still "-" for a
     package with no ModInfo.json, or a level that isn't one of its
     multiplayer maps (a campaign's).
+From 1.240:
+  - The MCC link's metadata SHA-256 follows OpenCE build 405's whole
+    recipe (metadata_plan): campaign levels get one too, and so do
+    multiplayer levels of a package with a campaign. With
+    GameModContents.HasCampaign, every level's hash covers ModInfo.json,
+    CampaignInfo.json and every mission's JSON, then a multiplayer
+    level's own JSON. ModInfo.json's Engine must be Halo1; a mission
+    needs a ScenarioFile, CampaignMapKind Default if given, and a name
+    of its own; exactly one JSON may be the level; paths OpenCE refuses
+    (a part starting or ending with "." or a space, characters outside
+    ASCII 32-126 or :*?"<>|, device names) give no identity. "-" for a
+    package with neither ModInfo.json nor CampaignInfo.json (OpenCE's
+    zeros), and where OpenCE gives the level no identity.

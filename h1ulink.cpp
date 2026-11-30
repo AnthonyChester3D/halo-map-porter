@@ -370,10 +370,10 @@ std::string sha256_hex(const std::string &bytes) {
 std::string mcc_metadata_sha(const fs::path &map) {
     const fs::path root = mapcard::mcc_mod_root(map);
     if (root.empty()) return "-";
-    const auto files = mapcard::mcc_metadata_files(root, map.stem().u8string());
-    if (files.empty()) return "-";
+    const mapcard::MetadataFiles m = mapcard::mcc_metadata_files(root, map.stem().u8string());
+    if (m.state != mapcard::MetadataFiles::kFiles) return "-";
     std::string bytes = "MCC package metadata 1";
-    for (auto &[path, file] : files) {
+    for (auto &[path, file] : m.files) {
         std::ifstream in(file, std::ios::binary);
         if (!in) return "-";
         const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

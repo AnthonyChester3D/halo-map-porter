@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <fstream>
 #include <sstream>
 #include <chrono>
@@ -709,10 +710,12 @@ struct JParser {
             ok = str(v.s);
         } else if (s.compare(i, 4, "true") == 0 || s.compare(i, 4, "null") == 0) {
             v.t = s[i] == 't' ? JVal::BOOL : JVal::NUL;
+            if (s[i] == 't') v.s = "true";   // (a bool's value: "true" or "false")
             i += 4;
             ok = true;
         } else if (s.compare(i, 5, "false") == 0) {
             v.t = JVal::BOOL;
+            v.s = "false";
             i += 5;
             ok = true;
         } else {
@@ -834,31 +837,90 @@ std::vector<std::vector<std::string>> mcc_mod_order(const fs::path &root) {
             }
     return out;
 }
-std::vector<std::pair<std::string, fs::path>> mcc_metadata_files(const fs::path &root, const std::string &level) {
-    std::vector<std::pair<std::string, fs::path>> out;
+MetadataFiles mcc_metadata_files(const fs::path &root, const std::string &level) {
+    MetadataFiles out;
     std::error_code ec;
-    if (!fs::is_regular_file(root / "ModInfo.json", ec)) return out;
-    JVal mod;
-    if (!read_json(root / "ModInfo.json", mod)) return out;
-    const JVal *gm = mod.get("GameModContents");
-    const JVal *list = gm ? gm->get("MultiplayerMaps") : nullptr;
-    if (!list || list->t != JVal::ARR) return out;
-    const std::string want = lower8(level);
-    for (auto &e : list->a) {
-        if (e.t != JVal::STR) continue;
-        const fs::path p = mod_file(root, e.s);
-        JVal j;
-        if (p.empty() || !read_json(p, j)) continue;
-        const JVal *sf = j.get("ScenarioFile");
-        if (!sf || sf->t != JVal::STR || scenario_stem(sf->s) != want) continue;
-        std::string rel = e.s;
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-        while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
-        out.push_back({"modinfo.json", root / "ModInfo.json"});
-        out.push_back({lower8(rel), p});
-        std::sort(out.begin(), out.end());
+    auto fail = [&](const std::string &why) { out.files.clear(); out.state = MetadataFiles::kNone; out.why = why; return out; };
+    const bool mod_file_there = fs::is_regular_file(root / "ModInfo.json", ec), campaign_there = fs::is_regular_file(root / "CampaignInfo.json", ec);
+    if (!mod_file_there) {
+        if (campaign_there) return fail("a CampaignInfo.json without a ModInfo.json");
+        out.state = MetadataFiles::kZero;
         return out;
     }
+    // (a path in the package as the digest names it: lowercased, '/'; "" when OpenCE refuses it)
+    auto path_of = [](std::string rel) -> std::string {
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        if (rel.empty()) return "";
+        std::string part;
+        std::vector<std::string> parts;
+        for (size_t i = 0; i <= rel.size(); i++) {
+            if (i == rel.size() || rel[i] == '/') { parts.push_back(part); part.clear(); }
+            else part += rel[i];
+        }
+        for (auto &pt : parts) {
+            if (pt.empty() || pt.front() == '.' || pt.front() == ' ' || pt.back() == '.' || pt.back() == ' ') return "";
+            for (unsigned char c : pt)
+                if (c < 32 || c > 126 || std::strchr(":*?\"<>|", c)) return "";
+            std::string stem = lower8(pt.substr(0, pt.find('.')));
+            static const char *dev[] = {"con", "prn", "aux", "nul", "conin$", "conout$"};
+            for (const char *d : dev) if (stem == d) return "";
+            if (stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && std::isdigit((unsigned char)stem[3])) return "";
+        }
+        return lower8(rel);
+    };
+    auto last_part = [](std::string sf) {
+        const size_t sl = sf.find_last_of("/\\");
+        return lower8(sl == std::string::npos ? sf : sf.substr(sl + 1));
+    };
+    std::map<std::string, fs::path> set;   // (by digest path)
+    JVal mod;
+    if (!read_json(root / "ModInfo.json", mod)) return fail("ModInfo.json doesn't read");
+    const JVal *engine = mod.get("Engine");
+    if (!engine || engine->t != JVal::STR || engine->s != "Halo1") return fail("ModInfo.json's Engine isn't Halo1");
+    set["modinfo.json"] = root / "ModInfo.json";
+    const JVal *gm = mod.get("GameModContents");
+    const JVal *has = gm ? gm->get("HasCampaign") : nullptr;
+    int matches = 0;
+    fs::path own;
+    std::string own_path;
+    if (has && has->t == JVal::BOOL && has->s == "true") {
+        JVal camp;
+        if (!campaign_there || !read_json(root / "CampaignInfo.json", camp)) return fail("HasCampaign without a CampaignInfo.json that reads");
+        set["campaigninfo.json"] = root / "CampaignInfo.json";
+        const JVal *maps = camp.get("CampaignMaps");
+        if (!maps || maps->t != JVal::ARR || maps->a.empty() || maps->a.size() > 64) return fail("CampaignInfo.json's CampaignMaps isn't 1 to 64 maps");
+        std::set<std::string> names;
+        for (auto &e : maps->a) {
+            if (e.t != JVal::STR) return fail("a CampaignMaps entry isn't a path");
+            const std::string pth = path_of(e.s);
+            const fs::path f = pth.empty() ? fs::path() : mod_file(root, e.s);
+            JVal j;
+            if (f.empty() || !read_json(f, j)) return fail("a mission's JSON doesn't read: " + e.s);
+            const JVal *sf = j.get("ScenarioFile");
+            if (!sf || sf->t != JVal::STR || last_part(sf->s).empty()) return fail("a mission has no ScenarioFile: " + e.s);
+            if (const JVal *k = j.get("CampaignMapKind"); k && (k->t != JVal::STR || lower8(k->s) != "default"))
+                return fail("a mission's CampaignMapKind isn't Default: " + e.s);
+            if (!names.insert(last_part(sf->s)).second) return fail("two missions of one name: " + last_part(sf->s));
+            set[pth] = f;
+            if (last_part(sf->s) == lower8(level)) matches++;
+        }
+    }
+    if (const JVal *list = gm ? gm->get("MultiplayerMaps") : nullptr; list && list->t == JVal::ARR)
+        for (auto &e : list->a) {
+            if (e.t != JVal::STR) continue;
+            const std::string pth = path_of(e.s);
+            const fs::path f = pth.empty() ? fs::path() : mod_file(root, e.s);
+            JVal j;
+            if (f.empty() || !read_json(f, j)) continue;
+            const JVal *sf = j.get("ScenarioFile");
+            if (!sf || sf->t != JVal::STR || last_part(sf->s) != lower8(level)) continue;
+            matches++;
+            own = f, own_path = pth;
+        }
+    if (matches != 1) return fail(matches ? "more than one map JSON is the level" : "no map JSON is the level");
+    if (!own.empty()) set[own_path] = own;
+    for (auto &[pth, f] : set) out.files.push_back({pth, f});   // (std::map: sorted by path, byte by byte)
+    out.state = MetadataFiles::kFiles;
     return out;
 }
 bool import_mcc_mod_card(const fs::path &dir, const fs::path &map_file, const std::string &default_name, std::string &what) {
