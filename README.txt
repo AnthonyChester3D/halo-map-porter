@@ -3430,3 +3430,12 @@ From 1.237:
     Bungie's own levels go past 20 in only 7 fights (b40, c40, d20);
     their Covenant encounters are 17 at most. Operation Purgepoint: 97
     fights in 12 levels (was 10 in 6); Autumn Raven still none.
+From 1.238:
+  - A model whose lower-detail levels are another shape, not a simpler
+    version of its own, no longer gets switch distances: Zanzibar
+    Classic's (and No Remorse's) srpalm2 and srpalm3 keep a different
+    palm in their lower levels, never drawn since every distance was 0,
+    and with distances they turned into it at a distance. A lower level
+    counts as a simpler version only with no more triangles and, for
+    high and medium, the same box (each side within a quarter of the
+    model's size). Every one of Bungie's models counts as before.

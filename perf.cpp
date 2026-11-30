@@ -83,6 +83,24 @@ static int geometry_triangles(const tagfile::Elem &g) {
     return total;
 }
 
+// A geometry's box (its vertices': uncompressed, else compressed); false with none.
+static bool geometry_box(const tagfile::Elem &g, float lo[3], float hi[3]) {
+    for (int a = 0; a < 3; a++) lo[a] = 1e30f, hi[a] = -1e30f;
+    tagfile::Block parts = g.block("parts");
+    for (size_t p = 0; p < parts.size(); p++)
+        for (const char *b : {"uncompressed vertices", "compressed vertices"}) {
+            tagfile::Block v = parts[p].block(b);
+            if (v.size() == 0) continue;
+            for (size_t k = 0; k < v.size(); k++)
+                for (int a = 0; a < 3; a++) {
+                    const float f = (float)v[k].num("position", a);
+                    lo[a] = std::min(lo[a], f), hi[a] = std::max(hi[a], f);
+                }
+            break;
+        }
+    return lo[0] <= hi[0];
+}
+
 ModelStats model_stats(const std::filesystem::path &model) {
     ModelStats s;
     tagfile::Tag t;
@@ -98,6 +116,22 @@ ModelStats model_stats(const std::filesystem::path &model) {
         if (tri[g] < 0) tri[g] = geometry_triangles(geos[g]);
         return tri[g];
     };
+    // (a lower level that's a simpler version of its permutation's most detailed: no more triangles, and the same shape's
+    // box, each side within a quarter of the model's size, for high and medium; low and super low can be a blob, as
+    // Bungie's infection form's is. Else it's another shape: srpalm2's lower levels are srpalm1's tree, never drawn with
+    // every switch distance 0)
+    auto simpler = [&](long long low, long long top, bool shape) {
+        if (low < 0 || top < 0 || low >= (long long)geos.size() || top >= (long long)geos.size()) return true;
+        if (count(low) > count(top) + count(top) / 20) return false;
+        if (!shape) return true;
+        float a0[3], a1[3], b0[3], b1[3];
+        if (!geometry_box(geos[low], a0, a1) || !geometry_box(geos[top], b0, b1)) return true;
+        double size = 0;
+        for (int a = 0; a < 3; a++) size = std::max(size, (double)(b1[a] - b0[a]));
+        for (int a = 0; a < 3; a++)
+            if (std::fabs(a0[a] - b0[a]) > size / 4 || std::fabs(a1[a] - b1[a]) > size / 4) return false;
+        return true;
+    };
     for (size_t i = 0; i < regions.size(); i++) {
         tagfile::Block perms = regions[i].block("permutations");
         std::vector<long long> tops;   // each permutation's most detailed geometry
@@ -107,13 +141,14 @@ ModelStats model_stats(const std::filesystem::path &model) {
             const char *names[5] = {"super low", "low", "medium", "high", "super high"};
             for (int j = 0; j < 5; j++) lv[j] = perms[k].integer(names[j]);
             // A lower level with its own geometry is a lower-detail version; one that's another permutation's most
-            // detailed geometry is that variant (one of a rock's 5 shapes), not a simpler version. A permutation the
+            // detailed geometry is that variant (one of a rock's 5 shapes), not a simpler version; so is one of another shape
+            // (simpler, above). A permutation the
             // engine picks itself ("~blur": a moving tire) can fall back to another's at a distance.
             std::string pname = perms[k].str("name");
             bool special = !pname.empty() && pname[0] == '~';
             for (int j = 0; j < 4; j++) {
                 if (lv[j] == lv[4]) continue;
-                if (std::find(tops.begin(), tops.end(), lv[j]) == tops.end()) s.lods = true;
+                if (std::find(tops.begin(), tops.end(), lv[j]) == tops.end() && simpler(lv[j], lv[4], j >= 2)) s.lods = true;
                 else if (!special) s.borrowed = true;
             }
             if (k == 0) {

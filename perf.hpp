@@ -23,8 +23,9 @@ BspStats bsp_stats(const std::filesystem::path &bsp);
 struct ModelStats {
     bool ok = false;
     bool lods = false;           // a permutation with lower-detail versions (geometries of their own)
-    bool borrowed = false;       // a permutation whose lower levels draw another permutation (a variant: with switch
-                                 // distances, it would turn into that one at a distance)
+    bool borrowed = false;       // a permutation whose lower levels draw another permutation, or another shape (more
+                                 // triangles, or a box of its own: with switch distances, it would turn into that one at
+                                 // a distance)
     double cutoff[5] = {};
     int triangles = 0, lowest_triangles = 0;
     // No switch distances: super high, high, medium and low all 0, so the engine always draws the most detailed
