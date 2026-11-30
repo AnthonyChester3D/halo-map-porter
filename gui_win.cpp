@@ -118,7 +118,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.236"
+#define HMP_VERSION L"1.237"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -2049,6 +2049,15 @@ static std::wstring pack_folder_for(const std::wstring &name) {
             kept += (kept.empty() ? L"" : L" ") + w;
         }
         if (!kept.empty()) s = kept;
+    }
+    // (a leading "Operation" is "Op", and the rest cut to fit, not dropped: else every Operation mod's pack is one
+    // folder, "Operation" (Purgepoint, Takedown))
+    if (s.size() > kPackChars && lower(s.substr(0, 10)) == L"operation ") {
+        s = L"Op " + s.substr(10);
+        std::wstring o = W(mapcard::sanitize_folder(N(s)));
+        if (o.size() > kPackChars) o.resize(kPackChars);
+        while (!o.empty() && (o.back() == L' ' || o.back() == L'.')) o.pop_back();
+        if (!o.empty()) return o;
     }
     std::wstring o = fit_name(W(mapcard::sanitize_folder(N(s))), kPackChars);
     if (lower(o) == L"library") o = L"Library Pack";   // (Halo 1 Unlimited's map library's own folder)

@@ -3420,3 +3420,13 @@ From 1.236:
     The log's [ai] line lists each fight staggered. Operation
     Purgepoint: 10 fights in 6 levels (Andrania's sts4 70, Establishment
     76, Captured 71, Detonate's Flood); Autumn Raven: none.
+From 1.237:
+  - A pack named "Operation ..." too long for a pack folder becomes
+    "Op ..." cut to fit (Op Purgepoint is "Op Purgepoin", Op Takedown),
+    instead of every one becoming "Operation" and sharing a folder.
+    Convert them again to move them; the old "Operation" folder can go.
+  - Campaign fights are now staggered at 20 at once (Legendary's
+    counts, infection forms a quarter each), as in Boxfight, not 48:
+    Bungie's own levels go past 20 in only 7 fights (b40, c40, d20);
+    their Covenant encounters are 17 at most. Operation Purgepoint: 97
+    fights in 12 levels (was 10 in 6); Autumn Raven still none.

@@ -16856,17 +16856,17 @@ static void pc_user_scripts(Job &job, const std::string &scenario) {
 }
 
 // Config::xbox_stagger_ai: a campaign level's fights the scripts bring in at once (an (ai_place ...), or several side by
-// side with nothing between) with more than Bungie's most at once: its squads at Legendary's counts up to kMostAtOnce
-// come in as the script says; each of the rest
+// side with nothing between) with more than 20 at once (kMostAtOnce, Legendary's counts; Boxfight's limit too): its
+// squads up to that come in as the script says; each of the rest
 // in a script of its own (dormant, woken there) once the encounter's living count leaves room for it, so every one
 // still comes and it reads as reinforcements. Flood infection forms count a quarter each (tiny, dying at a touch; Bungie
-// sends them by the hundred: c10's 288). Bungie places whole encounters of up to 41 to 56 (c20, d20, c40's Flood,
-// d40); their Covenant fights 17 at most. A squad waits while the encounter has none alive (erased by a cutscene, or not
+// sends them by the hundred: c10's 288). Bungie's own levels go past 20 counted so in 7 fights (b40 4, c40 2, d20 1);
+// their Covenant encounters are 17 at most. A squad waits while the encounter has none alive (erased by a cutscene, or not
 // yet in), so an erased fight stays erased. Not in a script that runs a cutscene (cinematic_start, the camera, recorded
 // animations): its actors are needed at once. An encounter is split into its squads only when they all have names of
 // their own (the script places each by "encounter/squad"); else it comes as one. The scenario isn't changed, only the Xbox build's scripts (xbox_data).
 static void stagger_encounters(Job &job) {
-    const int kMostAtOnce = 48;
+    const int kMostAtOnce = 20;
     if (!job.cfg.xbox_stagger_ai || !scenario_is_campaign(job)) return;
     const fs::path xdata = job.work / "xbox_data";
     std::error_code ec;
@@ -16979,8 +16979,8 @@ static void stagger_encounters(Job &job) {
                     now += " (wake " + script + "))";
                     std::string names;
                     for (auto &en : encs) names += (names.empty() ? "" : " + ") + en;
-                    scripts.push_back("\n; Halo Map Porter: " + names + " (" + std::to_string(actors) + " at Legendary) come in as the ones before fall (Bungie's most at once: " +
-                                      std::to_string(kMostAtOnce) + ")\n(script dormant " + script + later + "\n)\n");
+                    scripts.push_back("\n; Halo Map Porter: " + names + " (" + std::to_string(actors) + " at Legendary) come in as the ones before fall (at most " +
+                                      std::to_string(kMostAtOnce) + " at once)\n(script dormant " + script + later + "\n)\n");
                     spans.push_back({n.kids[k].b, n.kids[e - 1].e});
                     with.push_back(now);
                     done.push_back(names + " " + std::to_string(actors) + (actors != total ? " (" + std::to_string(total) + " counting infection forms a quarter)" : std::string()) +
@@ -17004,8 +17004,8 @@ static void stagger_encounters(Job &job) {
     std::string list;
     for (auto &how : done) list += (list.empty() ? "" : ", ") + how;
     job.note("[ai] staggered " + std::to_string(done.size()) + (done.size() == 1 ? " fight" : " fights") +
-             " the scripts bring in whole with more than Bungie's most at once (" + std::to_string(kMostAtOnce) +
-             " at Legendary, infection forms a quarter each; their biggest Flood fights 41 to 56, Covenant 17): the first squads come in as the level's scripts say, "
+             " the scripts bring in with more than " + std::to_string(kMostAtOnce) +
+             " at once (at Legendary, infection forms a quarter each; Bungie's own levels go past that in 7 fights, their Covenant encounters 17 at most): the first squads come in as the level's scripts say, "
              "the rest one squad at a time as those fall, so every one still comes (Legendary's counts): " + list);
 }
 
