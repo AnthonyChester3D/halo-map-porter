@@ -133,8 +133,21 @@ struct Thin {
     int cards = 0, taken = 0;     // leaf cards in its most detailed versions, and of those taken out
     int before = 0, after = 0;    // most detailed triangles
     size_t xbox_bytes_saved = 0;
+    // (fit_cards: Bungie's most for its size, and how deep its cut-out parts stack, as made and now)
+    int limit = 0;
+    double size = 0, layers_before = 0, layers_after = 0;
 };
 Thin thin_cards(const std::filesystem::path &model, double share, const Settings &settings);
+// Brings a tree or a plant to Bungie's most for its size, and leaves one within it as it is: the most leaf cards
+// Bungie's foliage of its size has (theirs from 2 to 16 world units across: 41 cards at 2 or less, 89 at 3.7, 159 at
+// 9.8, 193 at 14.1, about 8 more a world unit past that), and its cut-out parts stacked no more than 5.3 layers deep where they
+// cover (seen square-on from 8 sides around it; Bungie's deepest, Silent Cartographer's plant clumps; their trees 2
+// to 5). One less than a tenth over Bungie's line on cards is left as it is (near enough theirs). The cards taken out are the innermost first (nearest the middle of its box, as a share of it), so it keeps
+// its outline and gets thinner inside, where the layers stack; up to 90% of them. Its lower-detail versions lose the
+// same share, innermost first. Saved in place.
+Thin fit_cards(const std::filesystem::path &model, const Settings &settings);
+// Bungie's most leaf cards for a model this size (fit_cards).
+int bungie_cards(double size);
 
 // Takes out every separate piece of the model smaller than `share` of its size (the diagonal of the box around its
 // most detailed versions; each piece's the same, pieces being triangles that share no place with the rest): small
@@ -170,7 +183,8 @@ struct Choice {
     int medium = 0, low = 0;    // m: the model's triangles to aim for (0: automatic, about half and a fifth)
     char top = 'a';             // most detailed version: a as "Heavy models" says, k keep it as made, t trim it
     int top_triangles = 0;      // t: to this many
-    int cards = -1;             // leaf cards to take out, in percent: -1 as the Xbox tab says (for foliage), 0 none
+    int cards = -1;             // leaf cards to take out, in percent: -1 as the Xbox tab says (for foliage), 0 none,
+                                // 100 Bungie's most for its size (fit_cards)
     int pieces = 0;             // separate pieces smaller than this percent of the model's size taken out (0: none)
     bool skip = false;          // from skip.txt (lods n, top k)
     bool chosen = false;        // a line in choices.txt

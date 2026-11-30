@@ -79,7 +79,8 @@ struct Config {
     // the LODs window (lod.hpp Choice) comes first.
     int xbox_trim_models = 1;
     // Foliage (trees, plants: models made mostly of leaf cards, lod.hpp Cards): the percent of their leaf cards to take
-    // out (0 none), evenly through each. A model's own choice in the LODs window comes first.
+    // out (0 none), evenly through each; 100 Bungie's most for each one's size (lod.hpp fit_cards). A model's own choice in
+    // the LODs window comes first.
     int xbox_foliage_cards = 0;
     // Store the map's animations (its own and the Xbox's it uses) the way Bungie stored the Xbox's cinematics: as
     // keyframes ("compressed", animcomp.hpp), about half the tag memory for first-person animations, a quarter less

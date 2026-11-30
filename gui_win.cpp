@@ -117,7 +117,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.233"
+#define HMP_VERSION L"1.234"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -651,7 +651,7 @@ static void apply_xbox_options(Config &cfg) {
     cfg.xbox_bot_nodes = checked(ID_X_BOTS);
     cfg.xbox_mono_weapon_fire = checked(ID_X_MONO_FIRE);
     cfg.xbox_trim_models = std::clamp(sel(ID_X_TRIM), 0, 5);
-    cfg.xbox_foliage_cards = std::clamp(sel(ID_X_FOLIAGE), 0, 3) * 25;
+    cfg.xbox_foliage_cards = std::clamp(sel(ID_X_FOLIAGE), 0, 4) == 4 ? 100 : std::clamp(sel(ID_X_FOLIAGE), 0, 3) * 25;
     cfg.xbox_map_options = N(get_text(ID_X_OPTIONS));
     cfg.xbox_collision = cfg.xbox_trim_models == 4 ? 1 : std::min(cfg.xbox_trim_models, 2);   // (heavy models: their collision too)
     cfg.xbox_compress_animations = std::clamp(sel(ID_X_ANIM), 0, 2);
@@ -5398,7 +5398,8 @@ static void create_controls() {
     edit(2, 130, y - 3, 270, ID_X_OPTIONS);
     label(2, L"Trees, plants:", 410, y - 2, 86, ID_X_FOLIAGE_LBL);
     list_combo(2, 500, y - 2, 234, ID_X_FOLIAGE,
-               {L"Keep every leaf card", L"25% fewer leaf cards", L"Half the leaf cards", L"75% fewer leaf cards"});
+               {L"Keep every leaf card", L"25% fewer leaf cards", L"Half the leaf cards", L"75% fewer leaf cards",
+                L"Bungie's most for each one's size"});
     y += 24;
     label(2, L"Portals:", 26, y - 2, 60, ID_X_PORTALS_LBL);
     list_combo(2, 90, y - 2, 322, ID_X_PORTALS,
@@ -5533,7 +5534,7 @@ static void create_controls() {
     set_check(ID_X_MONO_FIRE, ini_get(L"x_mono_fire", L"1") == L"1");
     set_check(ID_X_STOCK_SHARED, ini_get(L"x_stock_shared", L"0") == L"1");
     SendDlgItemMessageW(g_wnd, ID_X_TRIM, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_trim", L"1").c_str()), 0, 5), 0);
-    SendDlgItemMessageW(g_wnd, ID_X_FOLIAGE, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_foliage", L"0").c_str()), 0, 3), 0);
+    SendDlgItemMessageW(g_wnd, ID_X_FOLIAGE, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_foliage", L"0").c_str()), 0, 4), 0);
     set_text(ID_X_OPTIONS, ini_get(L"x_map_options", L""));
     SendDlgItemMessageW(g_wnd, ID_X_ANIM, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_anim", L"1").c_str()), 0, 2), 0);
     SendDlgItemMessageW(g_wnd, ID_X_PORTALS, CB_SETCURSEL, std::clamp(_wtoi(ini_get(L"x_portals", L"1").c_str()), 0, 2), 0);

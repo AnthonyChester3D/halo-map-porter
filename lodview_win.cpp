@@ -142,6 +142,7 @@ std::wstring choice_short(const LodView::Model &m) {
     if (c.top == 'k') t += (t.empty() ? L"" : L", ") + std::wstring(L"top as made");
     else if (c.top == 't') t += std::wstring(t.empty() ? L"" : L", ") + L"top " + thousands(c.top_triangles);
     if (c.cards == 0) t += std::wstring(t.empty() ? L"" : L", ") + L"every leaf card";
+    else if (c.cards >= 100) t += std::wstring(t.empty() ? L"" : L", ") + L"Bungie's most cards";
     else if (c.cards > 0) t += std::wstring(t.empty() ? L"" : L", ") + std::to_wstring(c.cards) + L"% fewer cards";
     if (c.pieces > 0) t += std::wstring(t.empty() ? L"" : L", ") + L"pieces under " + std::to_wstring(c.pieces) + L"%";
     return t;
@@ -168,8 +169,8 @@ lod::Choice read_choice() {
     if (c.top == 't') c.top_triangles = number(IDC_TOPN);
     if (c.top == 't' && c.top_triangles <= 0) c.top = St->saved.top == 't' ? 'a' : St->saved.top;   // (no number yet)
     int ci = (int)SendMessageW(item(IDC_CARDS), CB_GETCURSEL, 0, 0);
-    c.cards = ci == 1 ? 0 : ci == 2 ? std::min(90, number(IDC_CARDSN)) : -1;
-    if (ci == 2 && c.cards <= 0) c.cards = St->saved.cards;   // (no number yet)
+    c.cards = ci == 1 ? 0 : ci == 2 ? std::min(90, number(IDC_CARDSN)) : ci == 3 ? 100 : -1;
+    if (ci == 2 && c.cards <= 0) c.cards = St->saved.cards < 100 ? St->saved.cards : -1;   // (no number yet)
     c.pieces = SendMessageW(item(IDC_PIECES), CB_GETCURSEL, 0, 0) == 1 ? std::min(50, number(IDC_PIECESN)) : 0;
     if (SendMessageW(item(IDC_PIECES), CB_GETCURSEL, 0, 0) == 1 && c.pieces <= 0) c.pieces = St->saved.pieces;
     c.skip = St->saved.skip;
@@ -221,8 +222,8 @@ void load_choice() {
     SetWindowTextW(item(IDC_MED), c.lods == 'm' && c.medium > 0 ? std::to_wstring(c.medium).c_str() : L"");
     SetWindowTextW(item(IDC_LOW), c.lods == 'm' && c.low > 0 ? std::to_wstring(c.low).c_str() : L"");
     SetWindowTextW(item(IDC_TOPN), c.top == 't' ? std::to_wstring(c.top_triangles).c_str() : L"");
-    SendMessageW(item(IDC_CARDS), CB_SETCURSEL, c.cards == 0 ? 1 : c.cards > 0 ? 2 : 0, 0);
-    SetWindowTextW(item(IDC_CARDSN), c.cards > 0 ? std::to_wstring(c.cards).c_str() : L"");
+    SendMessageW(item(IDC_CARDS), CB_SETCURSEL, c.cards == 0 ? 1 : c.cards >= 100 ? 3 : c.cards > 0 ? 2 : 0, 0);
+    SetWindowTextW(item(IDC_CARDSN), c.cards > 0 && c.cards < 100 ? std::to_wstring(c.cards).c_str() : L"");
     SendMessageW(item(IDC_PIECES), CB_SETCURSEL, c.pieces > 0 ? 1 : 0, 0);
     SetWindowTextW(item(IDC_PIECESN), c.pieces > 0 ? std::to_wstring(c.pieces).c_str() : L"");
     {
@@ -814,7 +815,7 @@ void create_controls() {
     for (int id : {IDC_MED, IDC_LOW}) SendMessageW(item(id), EM_SETCUEBANNER, TRUE, (LPARAM)L"auto");
     add(L"STATIC", L"Leaf cards:", SS_NOPREFIX, 16, 645, 160, 20, IDC_CARDS_LBL);
     HWND cc = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 180, 641, 250, 200, IDC_CARDS);
-    for (auto t : {L"As the Xbox tab says (trees, plants)", L"Keep every one", L"Take out"}) SendMessageW(cc, CB_ADDSTRING, 0, (LPARAM)t);
+    for (auto t : {L"As the Xbox tab says (trees, plants)", L"Keep every one", L"Take out", L"Bungie's most for its size"}) SendMessageW(cc, CB_ADDSTRING, 0, (LPARAM)t);
     add(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL, 500, 642, 72, 23, IDC_CARDSN);
     add(L"STATIC", L"% of them", SS_NOPREFIX, 580, 645, 584, 20, IDC_CARDSN_LBL);
     add(L"STATIC", L"Small pieces:", SS_NOPREFIX, 16, 677, 160, 20, IDC_PIECES_LBL);
@@ -862,7 +863,10 @@ void create_controls() {
                    L"Xbox tab says: \"Trees, plants\" there, for models that are mostly leaf cards (24 or more, a quarter or "
                    L"more of their triangles).\n\nTake out: that percent of them (up to 90), whatever the Xbox tab says, evenly "
                    L"through the model so it thins out the same everywhere; no part loses its last card. Its lower-detail "
-                   L"versions lose the same share.\n\nKept in choices.txt in the LOD library: for this map only, or every map that uses the model (the box above).");
+                   L"versions lose the same share.\n\nBungie's most for its size: as many as Bungie's trees and plants of its size "
+                   L"have at the most (41 cards at 2 world units, 89 at 3.7, 159 at 9.8, 193 at 14.1), and stacked no deeper than theirs (5.3 "
+                   L"layers where they cover, seen from 8 sides); the innermost go first, so it keeps its outline. One within both "
+                   L"(or less than a tenth over on cards) stays as made.\n\nKept in choices.txt in the LOD library: for this map only, or every map that uses the model (the box above).");
     tip(IDC_PIECES, L"Small pieces: parts of the model made as separate pieces (touching nothing else), smaller than that "
                     L"percent of the model's size (the diagonal of the box around it; each piece's the same): bolts, trim, "
                     L"decorations, greebles. Taken out of every level of detail; leaf cards are left to the line above, and "

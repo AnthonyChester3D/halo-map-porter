@@ -3383,3 +3383,18 @@ From 1.233:
     fitted, vehicles' collision made lighter, clusters merged). Before,
     a map whose check started just after another's could count its
     fitted radii as differences and not link (No Remorse).
+From 1.234:
+  - Trees and plants can be brought to Bungie's most for their size,
+    instead of a share off every one: "Bungie's most for each one's
+    size" under "Trees, plants" on the Xbox tab, or "Bungie's most for
+    its size" for one model's leaf cards in the LODs window. A model
+    gets at most as many leaf cards as Bungie's foliage of its size has
+    (41 at 2 world units or less, 89 at 3.7, 159 at 9.8, 193 at 14.1,
+    about 8 more a world unit past that), and its cards stacked no
+    deeper than Bungie's deepest (5.3 layers where they cover, seen
+    from 8 sides; Silent Cartographer's plant clumps). The innermost
+    cards go first, so it keeps its outline and thins inside, where the
+    layers stack. One within both, or less than a tenth over on cards,
+    stays as made: every one of Bungie's own does. Lower-detail versions
+    lose the same share. The log's [foliage] line names each one with
+    its cards and layers before and after.

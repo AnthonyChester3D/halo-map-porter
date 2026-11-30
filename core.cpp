@@ -10842,7 +10842,10 @@ void xbox_lods(Job &job, const std::vector<std::string> &deps) {
                 in.close();
                 keep_original(ed / from_u8(dep), made);
                 lod::Thin th;
-                if (pct > 0) {
+                if (pct >= 100) {   // (Bungie's most for its size: lod.hpp fit_cards)
+                    th = lod::fit_cards(ed / from_u8(dep), lod_settings);
+                    if (!th.changed) note(dep, "no leaf cards taken out: it " + th.why);
+                } else if (pct > 0) {
                     th = lod::thin_cards(ed / from_u8(dep), pct / 100.0, lod_settings);
                     if (!th.changed && ch.cards > 0) note(dep, "no leaf cards taken out: it " + th.why);
                 }
@@ -10870,13 +10873,19 @@ void xbox_lods(Job &job, const std::vector<std::string> &deps) {
                 m.trimmed_from = th.before;
                 m.cards_taken = th.taken;
                 job.trim_originals[dep] = thinned[dep].first;
-                if (th.taken) thin_list.push_back(name_of(dep) + " " + thousands(th.taken) + " of " + thousands(th.cards) + " (" +
+                if (th.taken && pct >= 100) {
+                    char lb[64];
+                    snprintf(lb, sizeof lb, "%.1f > %.1f layers deep", th.layers_before, th.layers_after);
+                    thin_list.push_back(name_of(dep) + " " + thousands(th.taken) + " of " + thousands(th.cards) + ", innermost first (" +
+                                        lb + "; Bungie's most for its size " + thousands(th.limit) + " cards, 5.3 deep; " +
+                                        thousands(th.before) + " > " + thousands(th.after) + " triangles)");
+                } else if (th.taken) thin_list.push_back(name_of(dep) + " " + thousands(th.taken) + " of " + thousands(th.cards) + " (" +
                                     std::to_string(pct) + "%; " + thousands(th.before) + " > " + thousands(th.after) + " triangles)");
             }
             if (!thin_list.empty()) {
                 job.note("[foliage] took out leaf cards of " + std::to_string(thin_list.size()) +
                          (thin_list.size() == 1 ? " model" : " models") + ", evenly through each so it thins out the same "
-                         "everywhere" + (by_choice_cards && !by_setting_cards ? " (your choice in the LODs window)" : by_choice_cards
+                         "everywhere (Bungie's most: the innermost first, so it keeps its outline)" + (by_choice_cards && !by_setting_cards ? " (your choice in the LODs window)" : by_choice_cards
                          ? " (as the Xbox tab says for trees and plants, and your choices in the LODs window)" : " (as the Xbox tab says for trees and plants)") +
                          ": " + list(thin_list));
             }

@@ -676,7 +676,7 @@ Choice choice(const Settings &settings, const std::string &model_tag, const std:
             std::istringstream x(lower(f[i]));
             if (!(x >> w)) continue;
             std::string n;
-            if (w == "cards" && (x >> n)) got.cards = n == "none" ? 0 : std::clamp(std::atoi(n.c_str()), 0, 90);
+            if (w == "cards" && (x >> n)) got.cards = n == "none" ? 0 : n == "bungie" ? 100 : std::clamp(std::atoi(n.c_str()), 0, 90);
             if (w == "pieces" && (x >> n)) got.pieces = std::clamp(std::atoi(n.c_str()), 0, 50);
         }
         return got;
@@ -720,7 +720,7 @@ bool set_choice(const Settings &settings, const std::string &model_tag, const Ch
         if (c.top == 'k') line += "as made";
         else if (c.top == 't' && c.top_triangles > 0) line += "trim " + std::to_string(c.top_triangles);
         else line += "auto";
-        if (c.cards >= 0) line += "\tcards " + (c.cards == 0 ? std::string("none") : std::to_string(std::min(90, c.cards)));
+        if (c.cards >= 0) line += "\tcards " + (c.cards == 0 ? std::string("none") : c.cards >= 100 ? std::string("bungie") : std::to_string(std::min(90, c.cards)));
         if (c.pieces > 0) line += "\tpieces " + std::to_string(std::min(50, c.pieces));
         if (c.this_map && !settings.map.empty()) line += "\tmap " + lower(settings.map);
         if (!note.empty()) line += "\t# " + note;
@@ -1030,7 +1030,8 @@ Cards count_cards(const fs::path &model, const Settings &settings) {
 }
 
 // One geometry with `share` of its leaf cards taken out (evenly: lod.hpp thin_cards). `cards`/`taken`: counted.
-static TagNode thin_geometry(const TagNode &geo, const Keep &keep, double share, int &cards, int &taken) {
+static TagNode thin_geometry(const TagNode &geo, const Keep &keep, double share, int &cards, int &taken,
+                             const float *centre = nullptr, const float *half = nullptr) {
     TagNode g = geo;
     std::vector<std::vector<uint32_t>> lists;
     std::vector<CardPiece> pieces = card_pieces(g, keep, lists);
@@ -1057,8 +1058,27 @@ static TagNode thin_geometry(const TagNode &geo, const Keep &keep, double share,
     for (auto &c : pieces) left[c.part]++;
     std::vector<std::vector<char>> gone(parts.size());
     for (size_t p = 0; p < parts.size(); p++) gone[p].assign(lists[p].size() / 3, 0);
+    if (centre && half) {   // (fit_cards: the innermost first, as many as the share)
+        order.clear();
+        for (size_t i = 0; i < pieces.size(); i++) {
+            double d = 0;
+            for (int a = 0; a < 3; a++) d += std::pow((pieces[i].mid[a] - centre[a]) / half[a], 2);
+            order.push_back({(uint64_t)(d * 1e6), i});
+        }
+        std::sort(order.begin(), order.end());
+        const int want = (int)std::lround(share * (double)pieces.size());
+        for (auto &[k, i] : order) {
+            if (taken >= want) break;
+            CardPiece &c = pieces[i];
+            if (left[c.part] <= 1) continue;
+            left[c.part]--;
+            taken++;
+            for (size_t t : c.tris) gone[c.part][t] = 1;
+        }
+    }
     double owed = 0.5;   // (every 1 / share: taken out half way through each step, so the first and last stay)
     for (auto &[k, i] : order) {
+        if (centre && half) break;
         owed += share;
         if (owed < 1) continue;
         CardPiece &c = pieces[i];
@@ -1118,6 +1138,182 @@ Thin thin_cards(const fs::path &model, double share, const Settings &settings) {
         (*geos)[g] = std::move(v);
     }
     if (!r.taken) { r.why = r.cards < 2 ? "has no leaf cards" : "no card could go (each part keeps its last)"; return r; }
+    r.after = top_triangles(*geos, *regions);
+    if (!t.save(model)) { r.why = "couldn't be saved"; r.after = r.before; return r; }
+    r.changed = true;
+    r.xbox_bytes_saved = bytes_before > bytes_after ? bytes_before - bytes_after : 0;
+    return r;
+}
+
+// Bungie's foliage (fit_cards): the most leaf cards theirs have for their size (the leaf-card study of every Xbox and
+// PC level, foliage_study.cpp, and the HEK's trees and plants): an upper line through Bungie's most, from nothing to
+// 89 cards at 3.71 world units (Silent Cartographer's plant clumps), 159 at 9.81 (the tall broadleaf plant) and 193
+// at 14.08 (the gnarled doublewide tree), on at that last rate; 41 at the least (the smallest plants theirs have).
+int bungie_cards(double size) {
+    static const double pts[][2] = {{0, 0}, {3.71, 89}, {9.81, 159}, {14.08, 193}};
+    const size_t n = sizeof pts / sizeof pts[0];
+    size_t i = 1;
+    while (i + 1 < n && size > pts[i][0]) i++;
+    const double c = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * (size - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]);
+    return std::max(41, (int)std::ceil(c - 1e-9));
+}
+static const double kBungieLayers = 5.3;   // (Silent Cartographer's plant clumps: 5.25 deep; their trees 1.7 to 5.1)
+
+namespace {
+struct CutTri { float p[9]; int card; };   // (a cut-out triangle; card: its leaf card's index, -1 none)
+}
+// How deep cut-out triangles stack where they cover: square-on from 8 sides around the model (as the study measured,
+// 192 pixels across the box's diagonal), every one counted, over the pixels any covers. `gone`: cards left out.
+static double cut_layers(const std::vector<CutTri> &tris, const std::vector<char> &gone, const float lo[3], const float hi[3]) {
+    const int R = 192;
+    const double size = std::sqrt((double)(hi[0] - lo[0]) * (hi[0] - lo[0]) + (double)(hi[1] - lo[1]) * (hi[1] - lo[1]) +
+                                  (double)(hi[2] - lo[2]) * (hi[2] - lo[2]));
+    if (!(size > 0)) return 0;
+    const double mid[3] = {(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0};
+    const double scale = R / (size + 2e-6);
+    long long frags = 0, covered = 0;
+    std::vector<uint16_t> count((size_t)R * R);
+    for (int s = 0; s < 8; s++) {
+        std::fill(count.begin(), count.end(), 0);
+        const double yaw = s * 3.14159265358979 / 4, cy = std::cos(yaw), sy = std::sin(yaw);
+        for (auto &t : tris) {
+            if (t.card >= 0 && gone[(size_t)t.card]) continue;
+            float q[3][2];
+            for (int k = 0; k < 3; k++) {
+                const double d[3] = {t.p[k * 3] - mid[0], t.p[k * 3 + 1] - mid[1], t.p[k * 3 + 2] - mid[2]};
+                q[k][0] = (float)(R / 2.0 + (-d[0] * sy + d[1] * cy) * scale);
+                q[k][1] = (float)(R / 2.0 - d[2] * scale);
+            }
+            const float area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]);
+            if (std::fabs(area) < 1e-12f) continue;
+            const int x0 = std::max(0, (int)std::floor(std::min({q[0][0], q[1][0], q[2][0]})));
+            const int x1 = std::min(R - 1, (int)std::ceil(std::max({q[0][0], q[1][0], q[2][0]})));
+            const int y0 = std::max(0, (int)std::floor(std::min({q[0][1], q[1][1], q[2][1]})));
+            const int y1 = std::min(R - 1, (int)std::ceil(std::max({q[0][1], q[1][1], q[2][1]})));
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) {
+                    const float px = x + 0.5f, py = y + 0.5f;
+                    float w0 = (q[1][0] - px) * (q[2][1] - py) - (q[1][1] - py) * (q[2][0] - px);
+                    float w1 = (q[2][0] - px) * (q[0][1] - py) - (q[2][1] - py) * (q[0][0] - px);
+                    float w2 = (q[0][0] - px) * (q[1][1] - py) - (q[0][1] - py) * (q[1][0] - px);
+                    if (area < 0) w0 = -w0, w1 = -w1, w2 = -w2;
+                    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                    uint16_t &c = count[(size_t)y * R + x];
+                    if (c < 65535) c++;
+                }
+        }
+        for (auto n : count) frags += n, covered += n > 0;
+    }
+    return covered ? (double)frags / (double)covered : 0;
+}
+
+Thin fit_cards(const fs::path &model, const Settings &settings) {
+    Thin r;
+    tagfile::EditTag t;
+    if (!t.load(model)) { r.why = "couldn't be read"; return r; }
+    std::vector<TagNode> *geos = tagfile::block(t.root(), "geometries"), *regions = tagfile::block(t.root(), "regions");
+    if (!geos || !regions) { r.why = "not a model"; return r; }
+    const Keep keep = cut_out_shaders(model, settings);
+    if (keep.empty()) { r.why = "has no cut-out parts"; return r; }
+    r.before = r.after = top_triangles(*geos, *regions);
+    std::set<int> tops, firsts;   // (every permutation's most detailed geometry; the regions' first permutations' ones)
+    r.size = top_size(*geos, *regions, &tops);
+    for (auto &reg : *regions) {
+        auto *perms = tagfile::block(reg, "permutations");
+        int g = perms && !perms->empty() ? (int)tagfile::get_num(perms->front(), "super high") : -1;
+        if (g >= 0 && g < (int)geos->size()) firsts.insert(g);
+    }
+    // (the most detailed versions' box, cut-out triangles and leaf cards, as the game draws it: each region's first
+    // permutation)
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    std::vector<CutTri> tris;
+    std::vector<std::pair<double, int>> inner;   // (each card: how far in, as a share of the box)
+    std::vector<std::array<float, 3>> mids;
+    for (int g : firsts)
+        for (auto &p : *tagfile::block((*geos)[(size_t)g], "parts"))
+            for (auto &v : *tagfile::block(p, "uncompressed vertices"))
+                for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], f32(v.fixed, k * 4)), hi[k] = std::max(hi[k], f32(v.fixed, k * 4));
+    if (lo[0] > hi[0]) { r.why = "has no triangles"; return r; }
+    float centre[3], half[3];
+    for (int a = 0; a < 3; a++) centre[a] = (lo[a] + hi[a]) / 2, half[a] = std::max(1e-3f, (hi[a] - lo[a]) / 2);
+    for (int g : firsts) {
+        TagNode &geo = (*geos)[(size_t)g];
+        std::vector<std::vector<uint32_t>> lists;
+        std::vector<CardPiece> pieces = card_pieces(geo, keep, lists);
+        auto &parts = *tagfile::block(geo, "parts");
+        std::vector<std::map<size_t, int>> card_of(parts.size());
+        for (auto &c : pieces) {
+            const int id = (int)mids.size();
+            mids.push_back({c.mid[0], c.mid[1], c.mid[2]});
+            for (size_t tr : c.tris) card_of[c.part][tr] = id;
+        }
+        for (size_t p = 0; p < parts.size(); p++) {
+            int sh = (int)tagfile::get_num(parts[p], "shader index");
+            if (sh < 0 || (size_t)sh >= keep.shaders.size() || !keep.shaders[(size_t)sh]) continue;
+            auto &V = *tagfile::block(parts[p], "uncompressed vertices");
+            const std::vector<uint32_t> &L = lists[p];
+            for (size_t tr = 0; tr * 3 + 2 < L.size(); tr++) {
+                CutTri ct;
+                for (int k = 0; k < 3; k++)
+                    for (int a = 0; a < 3; a++) ct.p[k * 3 + a] = f32(V[L[tr * 3 + k]].fixed, a * 4);
+                auto it = card_of[p].find(tr);
+                ct.card = it == card_of[p].end() ? -1 : it->second;
+                tris.push_back(ct);
+            }
+        }
+    }
+    r.cards = (int)mids.size();
+    r.limit = bungie_cards(r.size);
+    if (r.cards < 2) { r.why = "has no leaf cards"; return r; }
+    for (size_t i = 0; i < mids.size(); i++) {
+        double d = 0;
+        for (int a = 0; a < 3; a++) d += std::pow((mids[i][a] - centre[a]) / half[a], 2);
+        inner.push_back({d, (int)i});
+    }
+    std::sort(inner.begin(), inner.end());
+    auto layers = [&](int k) {   // (the innermost k left out)
+        std::vector<char> gone(mids.size(), 0);
+        for (int i = 0; i < k && i < (int)inner.size(); i++) gone[(size_t)inner[(size_t)i].second] = 1;
+        return cut_layers(tris, gone, lo, hi);
+    };
+    r.layers_before = r.layers_after = layers(0);
+    const int most = (int)std::floor(0.9 * r.cards);
+    // (a tenth over Bungie's line is still theirs, near enough: only one further over is brought to it)
+    int k = r.cards * 10 > r.limit * 11 ? std::min(most, r.cards - r.limit) : 0;
+    double at = k ? layers(k) : r.layers_before;
+    if (at > kBungieLayers) {   // (the fewest more that bring it within: halving between)
+        int a = k, b = most;
+        double at_b = layers(b);
+        if (at_b > kBungieLayers) k = b, at = at_b;
+        else {
+            while (b - a > 1) {
+                const int m = (a + b) / 2;
+                const double l = layers(m);
+                if (l > kBungieLayers) a = m;
+                else b = m, at_b = l;
+            }
+            k = b, at = at_b;
+        }
+    }
+    char b[160];
+    snprintf(b, sizeof b, "%s cards, %.1f layers deep; Bungie's most for its size (%.1f world units): %s cards, %.1f deep)",
+             std::to_string(r.cards).c_str(), r.layers_before, r.size, std::to_string(r.limit).c_str(), kBungieLayers);
+    if (k <= 0) { r.why = std::string("is within Bungie's most for its size (") + b; return r; }
+    const double share = (double)k / r.cards;
+    size_t bytes_before = 0, bytes_after = 0;
+    int taken_top = 0;
+    for (size_t g = 0; g < geos->size(); g++) {
+        int cards = 0, taken = 0;
+        TagNode v = thin_geometry((*geos)[g], keep, share, cards, taken, centre, half);
+        if (firsts.count((int)g)) taken_top += taken;
+        if (!taken) continue;
+        bytes_before += geometry_xbox_bytes((*geos)[g]);
+        bytes_after += geometry_xbox_bytes(v);
+        (*geos)[g] = std::move(v);
+    }
+    r.taken = taken_top;
+    if (!r.taken) { r.why = "no card could go (each part keeps its last)"; return r; }
+    r.layers_after = at;
     r.after = top_triangles(*geos, *regions);
     if (!t.save(model)) { r.why = "couldn't be saved"; r.after = r.before; return r; }
     r.changed = true;
