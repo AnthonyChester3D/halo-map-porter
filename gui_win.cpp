@@ -118,7 +118,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.240"
+#define HMP_VERSION L"1.241"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3321,7 +3321,7 @@ static void write_pack_order(const fs::path &pack) {
             if (t != std::string::npos) source[lower(W(line.substr(t + 1)))] = fs::path(W(line.substr(0, t)));
         }
     }
-    struct Item { std::wstring folder; int rank; };
+    struct Item { std::wstring folder; int rank; bool part = false; };   // (part: a split level's later part)
     std::vector<Item> items;
     std::map<std::wstring, std::vector<std::vector<std::string>>> orders;   // (by mod folder)
     bool any = false;
@@ -3332,6 +3332,10 @@ static void write_pack_order(const fs::path &pack) {
             if (f.is_regular_file(ec) && lower(f.path().extension().wstring()) == L".map") { map = f.path(); break; }
         if (map.empty()) continue;
         Item it{de.path().filename().wstring(), INT_MAX};
+        {   // (a .map name ending in part2 or higher: _part2, _part_3, " part 4")
+            static const std::wregex later(L"(^|[ _])part[ _]?0*([2-9]|[1-9][0-9]+)$", std::regex::icase);
+            it.part = std::regex_search(map.stem().wstring(), later);
+        }
         auto src = source.find(lower(map.wstring()));
         if (src != source.end()) {
             const fs::path mod = mapcard::mcc_mod_root(src->second);
@@ -3348,17 +3352,23 @@ static void write_pack_order(const fs::path &pack) {
     if (!any) return;
     const fs::path file = pack / L"order.txt";
     const std::string mark = "(Halo Map Porter wrote this: the order the mod lists its maps in)";
+    std::set<std::wstring> hidden;   // (the folders order.txt hides already: "-" before the name)
     if (fs::exists(file, ec)) {
         std::ifstream f(file, std::ios::binary);
         std::string line;
-        while (std::getline(f, line))
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
             if (!line.empty() && line[0] == '#' && line.find(mark) == std::string::npos) return;   // (notes of its own: someone's)
+            if (line.size() > 1 && line[0] == '-') hidden.insert(lower(W(line.substr(1))));
+        }
     }
     std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
         return a.rank != b.rank ? a.rank < b.rank : lower(a.folder) < lower(b.folder);
     });
     std::string txt = "# " + N(pack.filename().wstring()) + " - the order its maps appear in the menu " + mark + "\r\n";
-    for (auto &i : items) txt += N(i.folder) + "\r\n";
+    txt += "# A leading \"-\" hides a level from the game's lists (Halo 1 Unlimited 1.250): a split level's later parts, so a "
+           "campaign starts at its beginning (opence.ini show_campaign_parts = 1 shows them)\r\n";
+    for (auto &i : items) txt += (i.part || hidden.count(lower(i.folder)) ? "-" : "") + N(i.folder) + "\r\n";
     std::string was;
     {
         std::ifstream f(file, std::ios::binary);

@@ -3464,3 +3464,10 @@ From 1.240:
     ASCII 32-126 or :*?"<>|, device names) give no identity. "-" for a
     package with neither ModInfo.json nor CampaignInfo.json (OpenCE's
     zeros), and where OpenCE gives the level no identity.
+From 1.241:
+  - The order.txt HMP writes for a pack marks a split level's later
+    parts (a .map name ending in part2 or higher: _part2, _part_3,
+    " part 4") with a leading "-", which Halo 1 Unlimited 1.250 reads as
+    hidden from the game's level lists, so a campaign starts at its
+    beginning (opence.ini show_campaign_parts = 1 shows them). A "-"
+    already on a level in its order.txt is kept when HMP writes it again.
