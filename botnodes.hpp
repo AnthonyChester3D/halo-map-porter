@@ -119,6 +119,13 @@ std::vector<std::pair<int, int>> stacked_hops(const Result &r);
 std::string bot_file(const std::string &map, const std::vector<V3> &added, const std::vector<V3> &mine,
                      const std::vector<Ladder> &ladders, std::string *note = nullptr);
 
+// A map's new bot file with what Halo 1 Unlimited's bot trainer learned kept: when the file already beside the map
+// (`had`) has a "trained" line, the new file's comments, then the old file's training (its comments about it, its
+// trained line, its nodes in their order and its "l" links, which number them), then the new file's nodes that aren't
+// already there (within a quarter unit) and its ladder and link lines that aren't. Otherwise the new file as it is.
+// `note` says what was kept.
+std::string keep_training(const std::string &had, const std::string &fresh, std::string *note = nullptr);
+
 // A picture of it from above (a .bmp): the walkable floors by height, the waypoints (blue), the nodes added
 // (orange), the ways they were added along (yellow), the hops still failing (red) and the ladders (green: foot to top).
 bool picture(const std::filesystem::path &bsp, const Result &r, const std::filesystem::path &bmp,

@@ -21535,8 +21535,15 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
     std::error_code ec;
     if (!job.bot_file.empty()) {
         fs::path bf = output.parent_path() / "bots.txt";
+        std::string had, kept_note;
+        {
+            std::ifstream in(bf, std::ios::binary);
+            had.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        const std::string text = botnodes::keep_training(had, job.bot_file, &kept_note);   // (the bot trainer's, kept)
         std::ofstream f(bf, std::ios::binary | std::ios::trunc);
-        if (f << job.bot_file) job.note("[bots] wrote the map's bot file for Halo 1 Unlimited (its waypoints and ladders): " + u8(bf));
+        if (f << text) job.note("[bots] wrote the map's bot file for Halo 1 Unlimited (its waypoints and ladders): " + u8(bf) +
+                                (kept_note.empty() ? std::string() : "; " + kept_note));
     }
     // An MCC map (its cache version 13, wherever it came from) gets <map>.mcc.h1ulink with an mcc line; a Custom Edition
     // map (609, an MCC package's too) <map>.h1ulink with a ce line.
@@ -23352,8 +23359,10 @@ bool write_extras(const Config &cfg_in, const fs::path &input, Game in_game, con
         said.push_back("no bot file (" + (r.bot_note.empty() ? std::string("bots play multiplayer maps only") : r.bot_note) + ")");
     } else if (std::string had = read(bf); !had.empty() && had.find("made by Halo Map Porter") == std::string::npos) {
         said.push_back("kept the folder's own bots.txt");
-    } else if (std::ofstream(bf, std::ios::binary | std::ios::trunc) << r.bot_file) {
-        said.push_back("bots.txt" + (r.bot_note.empty() ? std::string() : ": " + r.bot_note));
+    } else if (std::string kept_note, text = botnodes::keep_training(had, r.bot_file, &kept_note);
+               std::ofstream(bf, std::ios::binary | std::ios::trunc) << text) {
+        said.push_back("bots.txt" + (r.bot_note.empty() ? std::string() : ": " + r.bot_note) +
+                       (kept_note.empty() ? std::string() : " (" + kept_note + ")"));
     } else {
         said.push_back("bots.txt couldn't be written");
     }

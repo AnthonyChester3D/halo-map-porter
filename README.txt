@@ -3522,3 +3522,10 @@ From 1.246:
 From 1.247:
   - The Train bots window's stock folder "..." opens Windows' full folder
     picker (with its address bar), as the rest of the app's do.
+From 1.248:
+  - Converting a map again keeps what its bots learned in training: when
+    the bots.txt beside the map has a "trained" line (Train bots wrote
+    it), the new bots.txt is the new waypoint comments, then the old
+    file's training (its trained line, its nodes in their order, its
+    links) and the new waypoints that aren't already there. So does
+    "Showcase & bots only". The log says how much was kept.

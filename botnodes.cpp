@@ -1467,6 +1467,83 @@ std::string bot_file(const std::string &map, const std::vector<V3> &added, const
     return s;
 }
 
+std::string keep_training(const std::string &had, const std::string &fresh, std::string *note) {
+    if (note) note->clear();
+    auto lines = [](const std::string &t) {
+        std::vector<std::string> out;
+        std::string l;
+        for (size_t i = 0; i <= t.size(); i++) {
+            if (i == t.size() || t[i] == '\n') {
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                out.push_back(l);
+                l.clear();
+            } else {
+                l += t[i];
+            }
+        }
+        while (!out.empty() && out.back().empty()) out.pop_back();
+        return out;
+    };
+    auto starts = [](const std::string &l, const char *w) { return l.compare(0, strlen(w), w) == 0; };
+    const std::vector<std::string> old = lines(had), now = lines(fresh);
+    std::string trained;
+    for (auto &l : old)
+        if (starts(l, "trained ")) trained = l;
+    if (trained.empty()) return fresh;
+    auto point = [](const std::string &l, size_t skip, V3 &p) {
+        return sscanf(l.c_str() + skip, "%lf %lf %lf", &p[0], &p[1], &p[2]) == 3;
+    };
+    std::string s;
+    for (auto &l : now)   // (the new file's comments: what the porter made this time)
+        if (l.empty() || l[0] == '#') s += l + "\n";
+    s += "\n";
+    bool in_training = false;
+    std::vector<V3> nodes;
+    std::set<std::string> kept;
+    for (auto &l : old) {
+        if (starts(l, "# Bots trained")) in_training = true;
+        if ((in_training && l[0] == '#') || starts(l, "trained ")) s += l + "\n";
+    }
+    if (!in_training) s += "# Bots trained by Halo 1 Unlimited's server (halo --train-map); l <from> <to>: links by node number\n";
+    for (auto &l : old)
+        if (starts(l, "node ")) {
+            V3 p;
+            if (point(l, 5, p)) nodes.push_back(p);
+            s += l + "\n";
+        }
+    int added = 0;
+    for (auto &l : now) {
+        V3 p;
+        if (!starts(l, "node ") || !point(l, 5, p)) continue;
+        bool there = false;
+        for (auto &q : nodes)
+            if (std::fabs(p[0] - q[0]) < 0.25 && std::fabs(p[1] - q[1]) < 0.25 && std::fabs(p[2] - q[2]) < 0.3) { there = true; break; }
+        if (there) continue;
+        nodes.push_back(p);
+        s += l + "\n";
+        added++;
+    }
+    int links = 0;
+    for (auto &l : old)
+        if (starts(l, "l ") || starts(l, "ladder ") || starts(l, "link ")) {
+            s += l + "\n";
+            kept.insert(l);
+            links += starts(l, "l ");
+        }
+    for (auto &l : now)
+        if ((starts(l, "ladder ") || starts(l, "link ")) && !kept.count(l)) s += l + "\n";
+    if (note) {
+        long secs = 0, games = 0;
+        sscanf(trained.c_str() + 8, "%ld %ld", &secs, &games);
+        char b[96];
+        snprintf(b, sizeof b, "%.1f bot-hours, %ld games", secs / 3600.0, games);
+        *note = "kept what the bots learned in training (" + std::to_string(links) + " links, " + b + ")";
+        if (added) *note += ", " + std::to_string(added) + " new waypoint" + (added == 1 ? "" : "s") + " added to it";
+        if (s.size() > 65536) *note += "; the file is over the game's 64 KB";
+    }
+    return s;
+}
+
 bool picture(const fs::path &bsp, const Result &r, const fs::path &file, const std::vector<Ladder> *ladders) {
     tagfile::Tag t;
     Level L;
