@@ -1,4 +1,5 @@
 #include "trainbots_win.hpp"
+#include "dark.hpp"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -265,6 +266,12 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_CLOSE: DestroyWindow(h); return 0;
         }
         break;
+    case WM_CTLCOLORSTATIC: {   // (labels, and the log: the theme's window colours, as the app's other windows)
+        HDC dc = (HDC)wp;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, dark::syscolor(IsWindowEnabled((HWND)lp) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+        return (LRESULT)dark::sysbrush(COLOR_WINDOW);
+    }
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
         if (St) {
@@ -298,7 +305,7 @@ void open(HWND owner, const std::vector<std::wstring> &maps) {
         wc.lpfnWndProc = proc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = dark::sysbrush(COLOR_WINDOW);
         wc.lpszClassName = L"HMPTrainBots";
         RegisterClassW(&wc);
         registered = true;

@@ -3516,3 +3516,6 @@ From 1.245:
     sooner once the bots find no new ways), shows each map's progress
     (waypoints, links walked) and stops it if asked. The "l" link lines
     need Halo 1 Unlimited v1.262 or later on the Xbox.
+From 1.246:
+  - The Train bots window follows the app's theme (dark or light) as
+    the other windows do.
