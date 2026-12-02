@@ -3471,3 +3471,17 @@ From 1.241:
     hidden from the game's level lists, so a campaign starts at its
     beginning (opence.ini show_campaign_parts = 1 shows them). A "-"
     already on a level in its order.txt is kept when HMP writes it again.
+From 1.242:
+  - Cutscene (scripted) dialogue too long for the Xbox to load at once
+    plays now. The Xbox loads at most 227.5 KiB of a sound at a time
+    (about 19 seconds of a line at 22 kHz mono) and plays dialogue as
+    one piece, so a longer line was silent. Each one the level's
+    scripts play is cut into lines short enough, at the quietest
+    moments near each cut (between words), each a sound tag of its own
+    with its own mouth data ("<name>_2" beside it...), and the scripts
+    play them one after another: sound_impulse_start plays the first
+    and wakes a script that plays the rest in turn, sound_impulse_time
+    is all of theirs added up, and sound_impulse_stop stops them all.
+    Operation Purgepoint's Andrania: 4 lines (its intro's redlight, 38
+    seconds, now 3). Lines no script plays (an AI conversation's) or
+    with more than one permutation are left as they were, in the log.

@@ -16855,6 +16855,182 @@ static void pc_user_scripts(Job &job, const std::string &scenario) {
     job.extra = {"-d", u8(sdata), "-S", "data"};
 }
 
+// A scripted dialogue line (sound classes 44, 46, 47: what a level's scripts say, cutscenes' above all) longer than the
+// 227.5 KiB the Xbox loads at once: dialogue plays as one piece (its mouth data goes with it), so the engine won't chain
+// it the way it does a long sound, and the line is silent. Here it's cut into lines short enough (at the quietest
+// moment near each cut, between words), each a sound tag of its own (the first in the tag's place, the rest beside it,
+// "<name>_2"...; invader-sound makes each one's mouth data), and the scripts play them in turn: (sound_impulse_start)
+// plays the first and wakes a script that plays each after the one before; (sound_impulse_time) is all of theirs added
+// up; (sound_impulse_stop) stops that script and each. Lines with more than one permutation or pitch range, or that no
+// script plays (an AI conversation's), stay in `long` for the caller's note. Only the Xbox build's tags and scripts.
+static void split_long_dialogue(Job &job, const fs::path &xsrc, std::vector<std::string> &long_lines) {
+    if (long_lines.empty()) return;
+    const fs::path xdata = job.work / "xbox_data";
+    std::error_code ec;
+    std::vector<fs::path> files;
+    if (fs::exists(xdata, ec))
+        for (auto &e : fs::recursive_directory_iterator(xdata, ec))
+            if (e.is_regular_file(ec) && hsc::lower(e.path().extension().u8string()) == ".hsc") files.push_back(e.path());
+    if (files.empty()) return;
+    std::sort(files.begin(), files.end());
+    std::vector<std::string> texts;
+    for (auto &f : files) {
+        std::ifstream in(f, std::ios::binary);
+        texts.emplace_back((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    // (a sound as the scripts name it: lowercase, backslashes, no extension)
+    auto key = [](std::string a) {
+        if (a.size() >= 2 && a.front() == '"') a = a.substr(1, a.size() - 2);
+        a = hsc::lower(a);
+        std::replace(a.begin(), a.end(), '/', '\\');
+        if (a.size() > 6 && a.compare(a.size() - 6, 6, ".sound") == 0) a.resize(a.size() - 6);
+        return a;
+    };
+    std::map<std::string, std::vector<std::string>> pieces;   // (a line's key: its pieces' names, as the scripts write them)
+    std::vector<std::string> kept, done;
+    for (auto &rel : long_lines) {
+        SndTag t;
+        const fs::path tag = xsrc / from_u8(rel);
+        const std::string noext = rel.substr(0, rel.size() - 6);
+        bool used = false;
+        for (auto &tx : texts) used = used || hsc::lower(tx).find(key(rel)) != std::string::npos;
+        if (!read_sound_tag(tag, t) || !(t.cls == 44 || t.cls == 46 || t.cls == 47) || t.ranges.size() != 1 ||
+            t.ranges[0].perms.empty() || (t.ranges[0].actual > 1) || !used) { kept.push_back(rel); continue; }
+        std::vector<int16_t> pcm;
+        int ch = 1, rate = 22050;
+        if (!decode_chain(t, t.ranges[0], 0, pcm, ch, rate) || pcm.empty()) { kept.push_back(rel); continue; }
+        const size_t frames = pcm.size() / (size_t)ch;
+        // (Xbox ADPCM: 36 bytes a channel for 64 samples; a tenth spare)
+        const size_t cap = XBOX_MAX_SOUND_PIECE * 9 / 10 / (36 * (size_t)ch) * 64;
+        std::vector<size_t> cuts{0};
+        while (frames - cuts.back() > cap) {
+            // (the quietest 40 ms in the last 40% before the most a piece holds)
+            const size_t from = cuts.back() + cap * 6 / 10, to = cuts.back() + cap, win = (size_t)rate / 25;
+            size_t best = to - win;
+            double quiet = 1e300;
+            for (size_t at = from; at + win <= to; at += win / 2) {
+                double e = 0;
+                for (size_t k = at; k < at + win; k++)
+                    for (int c = 0; c < ch; c++) e += (double)pcm[k * ch + c] * pcm[k * ch + c];
+                if (e < quiet) quiet = e, best = at;
+            }
+            cuts.push_back(best + win / 2);
+        }
+        cuts.push_back(frames);
+        const std::string rn = t.ranges[0].name.empty() ? "range0" : t.ranges[0].name;
+        std::string pn = t.ranges[0].perms[0].name.empty() ? "perm0" : t.ranges[0].perms[0].name;
+        char sub[24];
+        snprintf(sub, sizeof sub, "%016llx", (unsigned long long)std::hash<std::string>{}(rel));
+        const fs::path data = job.work / "dialogue_split" / sub;
+        fs::remove_all(data, ec);
+        std::vector<std::string> names;
+        bool ok = true;
+        for (size_t k = 0; k + 1 < cuts.size() && ok; k++) {
+            const std::string name = noext + (k ? "_" + std::to_string(k + 1) : "");
+            if (k) fs::copy_file(tag, xsrc / from_u8(name + ".sound"), fs::copy_options::overwrite_existing, ec);
+            fs::create_directories(data / from_u8(name) / from_u8(rn), ec);
+            std::vector<int16_t> part(pcm.begin() + (ptrdiff_t)(cuts[k] * ch), pcm.begin() + (ptrdiff_t)(cuts[k + 1] * ch));
+            write_wav(data / from_u8(name) / from_u8(rn) / from_u8(pn + ".wav"), ch, rate, part);
+            std::string out;
+            ok = run_process({u8(tool(job.cfg, "invader-sound")), "-t", u8(xsrc), "-d", u8(data), "-F", "xbox_adpcm", "-S", name}, out) == 0 &&
+                 !sound_has_long_piece(xsrc / from_u8(name + ".sound"));
+            if (!ok) job.log("  [sound] couldn't cut " + rel + " into lines: " + out.substr(out.size() > 300 ? out.size() - 300 : 0));
+            names.push_back(name);
+        }
+        if (!ok) { kept.push_back(rel); continue; }
+        for (auto &n : names) std::replace(n.begin(), n.end(), '/', '\\');
+        pieces[key(rel)] = names;
+        char b[64];
+        snprintf(b, sizeof b, " (%.0f s: %zu lines)", (double)frames / rate, names.size());
+        done.push_back(rel + b);
+    }
+    long_lines = kept;
+    if (pieces.empty()) return;
+    // (each line's script that plays the rest in turn, made where the first (sound_impulse_start) of it is, with its object
+    // and scale)
+    std::map<std::string, std::string> chain;      // (a line's key: its script's name)
+    std::map<std::string, size_t> chain_file;      // (and the file it's made in)
+    std::map<std::string, std::string> chain_body;
+    for (size_t f = 0; f < files.size(); f++) {
+        std::vector<hsc::Node> top;
+        size_t i = 0;
+        if (!hsc::parse(texts[f], i, top, false)) continue;
+        std::function<void(const hsc::Node &)> find = [&](const hsc::Node &n) {
+            if (!n.list) return;
+            if (n.kids.size() == 4 && !n.kids[0].list && !n.kids[1].list && hsc::lower(n.kids[0].atom) == "sound_impulse_start") {
+                const std::string k = key(n.kids[1].atom);
+                auto p = pieces.find(k);
+                if (p != pieces.end() && !chain.count(k)) {
+                    const std::string name = "hmp_line_" + std::to_string(chain.size() + 1);
+                    const auto &ps = p->second;
+                    std::string body;
+                    const std::string obj = texts[f].substr(n.kids[2].b, n.kids[2].e - n.kids[2].b),
+                                      gain = texts[f].substr(n.kids[3].b, n.kids[3].e - n.kids[3].b);
+                    for (size_t q = 1; q < ps.size(); q++)
+                        body += "\n    (sleep (sound_impulse_time " + ps[q - 1] + "))\n    (sound_impulse_start " + ps[q] + " " + obj + " " + gain + ")";
+                    chain[k] = name, chain_file[k] = f;
+                    chain_body[k] = "\n; Halo Map Porter: " + ps[0] + " in " + std::to_string(ps.size()) +
+                                    " lines, each short enough for the Xbox to load, played in turn\n(script dormant " + name + body + "\n)\n";
+                }
+            }
+            for (auto &c : n.kids) find(c);
+        };
+        for (auto &n : top) find(n);
+    }
+    for (size_t f = 0; f < files.size(); f++) {
+        std::string &text = texts[f];
+        std::vector<hsc::Node> top;
+        size_t i = 0;
+        if (!hsc::parse(text, i, top, false)) continue;
+        std::vector<std::pair<size_t, size_t>> spans;
+        std::vector<std::string> with;
+        auto src = [&](const hsc::Node &n) { return text.substr(n.b, n.e - n.b); };
+        std::function<void(const hsc::Node &)> walk = [&](const hsc::Node &n) {
+            if (!n.list) return;
+            if (n.kids.size() >= 2 && !n.kids[0].list && !n.kids[1].list) {
+                const std::string fn = hsc::lower(n.kids[0].atom), k = key(n.kids[1].atom);
+                auto p = pieces.find(k);
+                if (p != pieces.end()) {
+                    const auto &ps = p->second;
+                    auto c = chain.find(k);
+                    if (fn == "sound_impulse_start" && n.kids.size() == 4 && c != chain.end()) {
+                        spans.push_back({n.b, n.e});
+                        with.push_back("(begin " + src(n) + " (wake " + c->second + "))");
+                        return;
+                    }
+                    if (fn == "sound_impulse_time" && n.kids.size() == 2) {
+                        std::string sum = "(+";
+                        for (auto &x : ps) sum += " (sound_impulse_time " + x + ")";
+                        spans.push_back({n.b, n.e});
+                        with.push_back(sum + ")");
+                        return;
+                    }
+                    if (fn == "sound_impulse_stop" && n.kids.size() == 2) {
+                        std::string stop = "(begin";
+                        if (c != chain.end()) stop += " (sleep -1 " + c->second + ")";   // (forever: Halo 1 has no sleep_forever)
+                        for (auto &x : ps) stop += " (sound_impulse_stop " + x + ")";
+                        spans.push_back({n.b, n.e});
+                        with.push_back(stop + ")");
+                        return;
+                    }
+                }
+            }
+            for (auto &c : n.kids) walk(c);
+        };
+        for (auto &n : top) walk(n);
+        bool any = !spans.empty();
+        for (size_t k = spans.size(); k-- > 0;) text.replace(spans[k].first, spans[k].second - spans[k].first, with[k]);
+        for (auto &[k, cf] : chain_file)
+            if (cf == f) text += chain_body[k], any = true;
+        if (any) std::ofstream(files[f], std::ios::binary | std::ios::trunc) << text;
+    }
+    std::string list;
+    for (size_t k = 0; k < done.size(); k++) list += (k ? ", " : "") + done[k];
+    job.note("[xbox] cut " + std::to_string(done.size()) + " scripted dialogue line" + (done.size() == 1 ? "" : "s") +
+             " too long for the Xbox to load at once (dialogue plays as one piece, so it was silent) into lines it can, at "
+             "the quietest moments, played one after another by the scripts: " + list);
+}
+
 // Config::xbox_stagger_ai: a campaign level's fights the scripts bring in at once (an (ai_place ...), or several side by
 // side with nothing between) with more than 20 at once (kMostAtOnce, Legendary's counts; Boxfight's limit too): its
 // squads up to that come in as the script says; each of the rest
@@ -17860,15 +18036,6 @@ bool prepare_for_xbox(Job &job, std::string &err) {
         if (read_sound_tag(e.path(), t) && sound_is_dialogue(t) && sound_has_long_piece(e.path()))
             long_dialogue.push_back(rel);
     }
-    if (!long_dialogue.empty()) {
-        std::string list = long_dialogue[0];
-        for (size_t i = 1; i < long_dialogue.size() && i < 3; i++) list += ", " + long_dialogue[i];
-        if (long_dialogue.size() > 3) list += " and " + std::to_string(long_dialogue.size() - 3) + " more";
-        job.note("[xbox] " + std::to_string(long_dialogue.size()) + " dialogue sound" +
-                 (long_dialogue.size() == 1 ? " has a line" : "s have lines") + " longer than the 227.5 KiB the Xbox "
-                 "loads at once (dialogue can't be split); untested on the Xbox, may not play or may crash: " + list);
-    }
-
     // Scripts: PC renamed player_effect_set_max_rumble to ..._vibrate; Xbox only knows rumble.
     // (The LODs window only: neither, the whole map's models listed, as every part of it uses its choices.)
     if (!cfg.xbox_lods_only) {
@@ -17878,6 +18045,16 @@ bool prepare_for_xbox(Job &job, std::string &err) {
         job.watch("splitting the campaign level");
         if (!job.campaign_error.empty()) { err = job.campaign_error; return false; }
         stagger_encounters(job);   // (a campaign level's biggest fights: Config::xbox_stagger_ai)
+        split_long_dialogue(job, xsrc, long_dialogue);   // (the scripts' long lines: cut, played in turn)
+        if (!long_dialogue.empty()) {
+            std::string list = long_dialogue[0];
+            for (size_t i = 1; i < long_dialogue.size() && i < 3; i++) list += ", " + long_dialogue[i];
+            if (long_dialogue.size() > 3) list += " and " + std::to_string(long_dialogue.size() - 3) + " more";
+            job.note("[xbox] " + std::to_string(long_dialogue.size()) + " dialogue sound" +
+                     (long_dialogue.size() == 1 ? " has a line" : "s have lines") + " longer than the 227.5 KiB the Xbox "
+                     "loads at once (dialogue can't be split, and no script plays these, so they couldn't be cut into lines played "
+                     "one after another); untested on the Xbox, may not play or may crash: " + list);
+        }
         if (!job.analysis) note_script_tricks(job, xsrc);
     }
 
