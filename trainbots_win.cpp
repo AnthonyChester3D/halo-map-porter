@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 
 #include <atomic>
 #include <filesystem>
@@ -249,15 +250,28 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (GetOpenFileNameW(&ofn)) SetWindowTextW(item(IDC_EXE), file);
             return 0;
         }
-        case IDC_STOCK_BROWSE: {
-            BROWSEINFOW bi{};
-            bi.hwndOwner = h;
-            bi.lpszTitle = L"The folder with your ui.map and stocktags.shared";
-            bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-            if (PIDLIST_ABSOLUTE id = SHBrowseForFolderW(&bi)) {
-                wchar_t path[MAX_PATH];
-                if (SHGetPathFromIDListW(id, path)) SetWindowTextW(item(IDC_STOCK), path);
-                CoTaskMemFree(id);
+        case IDC_STOCK_BROWSE: {   // (Windows' full folder picker, with an address bar to type in)
+            IFileOpenDialog *dlg = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg)))) {
+                DWORD opts = 0;
+                dlg->GetOptions(&opts);
+                dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+                dlg->SetTitle(L"The folder with your ui.map and stocktags.shared");
+                const std::wstring was = text_of(IDC_STOCK);
+                IShellItem *start_at = nullptr;
+                if (!was.empty() && SUCCEEDED(SHCreateItemFromParsingName(was.c_str(), nullptr, IID_PPV_ARGS(&start_at)))) {
+                    dlg->SetFolder(start_at);
+                    start_at->Release();
+                }
+                if (SUCCEEDED(dlg->Show(h))) {
+                    IShellItem *got = nullptr;
+                    if (SUCCEEDED(dlg->GetResult(&got))) {
+                        PWSTR p = nullptr;
+                        if (SUCCEEDED(got->GetDisplayName(SIGDN_FILESYSPATH, &p))) { SetWindowTextW(item(IDC_STOCK), p); CoTaskMemFree(p); }
+                        got->Release();
+                    }
+                }
+                dlg->Release();
             }
             return 0;
         }

@@ -3519,3 +3519,6 @@ From 1.245:
 From 1.246:
   - The Train bots window follows the app's theme (dark or light) as
     the other windows do.
+From 1.247:
+  - The Train bots window's stock folder "..." opens Windows' full folder
+    picker (with its address bar), as the rest of the app's do.
