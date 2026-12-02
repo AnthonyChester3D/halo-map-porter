@@ -3485,3 +3485,9 @@ From 1.242:
     Operation Purgepoint's Andrania: 4 lines (its intro's redlight, 38
     seconds, now 3). Lines no script plays (an AI conversation's) or
     with more than one permutation are left as they were, in the log.
+From 1.243:
+  - The Level window's 3D view has "Triangles" (beside Hide scenery):
+    the level's triangles' edges drawn over the shaded picture in light
+    blue, as the LODs window's "Show the triangles" does, so you can see
+    how finely a level is made and where. With the graphics card's
+    picture only.

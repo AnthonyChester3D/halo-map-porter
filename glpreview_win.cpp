@@ -609,6 +609,31 @@ void Renderer::draw(const Frame &f) {
         gl.glBindBuffer(GL_ARRAY_BUFFER, 0);
         glDisable(GL_CULL_FACE);
 
+        // The level's triangles' edges (light blue, as the LODs window's), over what's drawn, where nothing's in front.
+        if (f.wire && d->vertices) {
+            gl.glBindBuffer(GL_ARRAY_BUFFER, d->vbo);
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glVertexPointer(3, GL_FLOAT, sizeof(Vtx), (void *)offsetof(Vtx, p));
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LEQUAL);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_POLYGON_OFFSET_LINE);
+            glPolygonOffset(-1.0f, -1.0f);
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glLineWidth(1.0f);
+            glColor4f(0.55f, 0.85f, 1.0f, 0.6f);
+            glDrawArrays(GL_TRIANGLES, 0, (GLsizei)d->vertices);
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            glDisable(GL_POLYGON_OFFSET_LINE);
+            glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+            glDepthFunc(GL_LESS);
+            glDisableClientState(GL_VERTEX_ARRAY);
+            gl.glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
+
         // The showcase's shot: the boxes the camera keeps clear of (grey), its path (cyan) and keys (yellow), and what
         // it looks at (magenta), drawn over the level where nothing is in front of them.
         if (f.boxes || !f.path.empty() || !f.keys.empty()) {

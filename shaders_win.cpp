@@ -49,7 +49,7 @@ enum {
     IDC_SC_SECS, IDC_SC_LOOK, IDC_SC_DELETE, IDC_SC_UP, IDC_SC_DOWN, IDC_SC_REMAKE, IDC_SC_NAME_LBL, IDC_SC_NAME,
     IDC_SC_KEYS_LBL, IDC_SC_KPREV, IDC_SC_KEY, IDC_SC_KNEXT, IDC_SC_KGO, IDC_SC_KMOVE, IDC_SC_ORBIT_LBL, IDC_SC_ORAD_LBL,
     IDC_SC_ORAD, IDC_SC_OHGT_LBL, IDC_SC_OHGT, IDC_SC_OAR_LBL, IDC_SC_OAR, IDC_SC_ORBIT, IDC_SC_SAVE, IDC_SC_PACE, IDC_SC_AUDIT, IDC_SC_QC, IDC_SC_QCPASS, IDC_SC_QCFIX, IDC_SC_QCNOTE, IDC_SC_HINT,
-    IDC_FOG_START, IDC_FOG_TO, IDC_OBJECTS, IDC_SHOWSKY,
+    IDC_FOG_START, IDC_FOG_TO, IDC_OBJECTS, IDC_SHOWSKY, IDC_WIRE,
     IDC_BOTS, IDC_BOTS_TEXT, IDC_BOTS_LIST, IDC_BOTS_DEL, IDC_BOTS_CLEAR, IDC_BOTS_NEXT, IDC_BOTS_THROUGH, IDC_BOTS_GOOD,
     IDC_BOTS_HIDE, IDC_LAD_LBL, IDC_LAD_LIST, IDC_LAD_ADD, IDC_LAD_FOOT, IDC_LAD_TOP, IDC_LAD_TURN, IDC_LAD_DEL,
     IDC_LAD_DOWN, IDC_LAD_EXPORT, IDC_LAD_STACKED, IDC_BOTS_HINT, IDC_LAMP, IDC_BSPS,
@@ -84,6 +84,7 @@ struct State {
     bool highlight = true, portals = false;
     bool objects = true;   // (the objects in the level drawn; remembered while the app runs: g_objects)
     bool sky = true;       // (the map's sky drawn behind the level: g_sky)
+    bool wire = false;     // (the level's triangles' edges drawn over it: g_wire)
     HWND tips = nullptr;
     // the camera: the view's spot, turned by dragging and flown with the keys
     lshade::Camera cam;
@@ -156,6 +157,7 @@ void post(UINT msg, WPARAM wp, Note *n) {
 fs::path g_disk;
 bool g_objects = true;   // (State::objects, for the next window)
 bool g_sky = true;       // (State::sky)
+bool g_wire = false;     // (State::wire)
 
 int S(int v) { return MulDiv(v, St->dpi, 96); }
 std::wstring W(const std::string &s) {
@@ -301,6 +303,7 @@ void render(bool fast) {
         f.portals = St->portals;
         f.objects = St->objects;
         f.sky = St->sky;
+        f.wire = St->wire;
         f.fog_on = true;
         f.fog = fog_for(c);
         if (St->sc_mode) {   // (the showcase: the objects' boxes, and the selected shot's path, keys and look point)
@@ -1937,7 +1940,8 @@ void create_controls() {
     SendMessageW(item(IDC_FOG_DIST), EM_SETLIMITTEXT, 5, 0);
     add(L"STATIC", L"units", SS_NOTIFY, 876, 600, 30, 20, IDC_FOG_UNITS);
     add(L"STATIC", L"Hide scenery:", SS_NOTIFY, 908, 600, 76, 20, IDC_FAR_LBL);
-    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 986, 596, 182, 300, IDC_FAR);
+    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 986, 596, 104, 300, IDC_FAR);
+    add(L"BUTTON", L"Triangles", BS_AUTOCHECKBOX | WS_TABSTOP, 1096, 598, 72, 22, IDC_WIRE);
     SendMessageW(item(IDC_FAR), CB_SETDROPPEDWIDTH, S(200), 0);
     {
         const wchar_t *tiny_items[kTinyCount] = {L"Never (the default)", L"Below 4 px (8 widescreen)", L"Below 8 px (16 widescreen)",
@@ -1975,6 +1979,8 @@ void create_controls() {
     CheckDlgButton(St->wnd, IDC_OBJECTS, St->objects ? BST_CHECKED : BST_UNCHECKED);
     St->sky = g_sky;
     CheckDlgButton(St->wnd, IDC_SHOWSKY, St->sky ? BST_CHECKED : BST_UNCHECKED);
+    St->wire = g_wire;
+    CheckDlgButton(St->wnd, IDC_WIRE, St->wire ? BST_CHECKED : BST_UNCHECKED);
     {
         int k = 0;   // (the nearest of the choices)
         for (int i = 1; i < kTinyCount; i++)
@@ -2009,6 +2015,8 @@ void create_controls() {
     tip(IDC_AFTER, L"The level with the reflections your choice above keeps.");
     tip(IDC_CHANGES, L"The converted picture dimmed, with the reflections that go lit up: what the conversion takes away.");
     tip(IDC_HILITE, L"Tints the shader selected in the list pink, so you can find its surfaces.");
+    tip(IDC_WIRE, L"Draws the level's triangles' edges over it (light blue), as the LODs window's \"Show the triangles\" does: how finely it's "
+                  L"made, where. With the graphics card's picture only.");
     tip(IDC_SHOWSKY, L"Draws the map's sky behind the level, as the game does (its layers blended, still; with the graphics card's picture only), to frame the showcase's shots against it.");
     tip(IDC_BSPS, L"A campaign level's BSPs (its loading zones): tick the ones to show, together. The placed objects in a BSP "
                   L"that isn't shown are left out; the shader list covers the ones shown.");
@@ -2340,6 +2348,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case IDC_SHOWSKY:
             St->sky = g_sky = IsDlgButtonChecked(h, IDC_SHOWSKY) == BST_CHECKED;
+            render(false);
+            return 0;
+        case IDC_WIRE:
+            St->wire = g_wire = IsDlgButtonChecked(h, IDC_WIRE) == BST_CHECKED;
             render(false);
             return 0;
         case IDC_HILITE:
