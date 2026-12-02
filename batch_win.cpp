@@ -651,6 +651,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 for (size_t k = 0; k < names.size() && k < 200; k++) AppendMenuW(sub, MF_STRING, 100 + (UINT)k, names[k].c_str());
                 AppendMenuW(m, MF_POPUP | (names.empty() || St->running ? MF_GRAYED : 0), (UINT_PTR)sub, (L"Add " + these + L" to a pack").c_str());
                 if (any_named) AppendMenuW(m, MF_STRING | gray, 6, (L"Take " + these + L" out of the pack you put " + (targets.size() == 1 ? L"it" : L"them") + L" in").c_str());
+                if (St->hooks.train_bots) {
+                    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(m, MF_STRING, 9, (L"Train the bots of " + these + L"...").c_str());
+                }
                 if (St->hooks.restock) {
                     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(m, MF_STRING | gray, 8, L"Store every map on its own again (as they are, none converted)...");
@@ -678,6 +682,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                                        : (these + L" in the pack " + to + L": converted into Copy to Xbox maps\\" + to +
                                                           L", sharing its file with the maps there (converting one later adds it).").c_str());
                     }
+                } else if (pick == 9 && St->hooks.train_bots) {
+                    std::vector<Item> sel;
+                    for (size_t t : targets) sel.push_back(St->items[t]);
+                    St->hooks.train_bots(h, sel);
                 } else if (pick == 8 && !St->running && St->hooks.restock) {
                     St->running = true;
                     update_buttons();

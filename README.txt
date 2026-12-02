@@ -3505,3 +3505,14 @@ From 1.244:
     Halo's Tundra Biome (its flat ground a grid): 40,592 surfaces ->
     26,481, 76,894 edges -> 58,278; Chiron TL35 17,371 -> 12,619; Bungie's
     Sidewinder 6,774 -> 6,404. Not a level with breakable surfaces.
+From 1.245:
+  - "Train the bots of this map..." (right-click a converted map in the
+    batch list; several selected train one after another): Halo 1
+    Unlimited's PC server trains its bots on this PC (--train-map:
+    servers of bots playing the map, every processor core but one) and
+    writes the map folder's bots.txt with the links they walked. The
+    window asks once for the server exe and the folder with your ui.map
+    and stocktags.shared, and the most minutes a map (10; it stops
+    sooner once the bots find no new ways), shows each map's progress
+    (waypoints, links walked) and stops it if asked. The "l" link lines
+    need Halo 1 Unlimited v1.262 or later on the Xbox.

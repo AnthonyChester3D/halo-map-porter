@@ -37,6 +37,7 @@
 #include "mappack.hpp"
 #include "perflog.hpp"
 #include "batch_win.hpp"
+#include "trainbots_win.hpp"
 #include "scripts_win.hpp"
 #include "shaders_win.hpp"
 #include "sharedfile.hpp"
@@ -118,7 +119,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.244"
+#define HMP_VERSION L"1.245"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3641,6 +3642,22 @@ static void open_batch() {
     };
     // "Store <pack>'s shared file again": every map in the pack's folder, as it is (one drawing on an earlier file of
     // the pack's, or another pack's, is read through it), what they share stored once in a new file.
+    h.train_bots = [](HWND owner, const std::vector<batchui::Item> &items) {
+        std::vector<std::wstring> maps;
+        std::wstring missing;
+        for (auto &it : items) {
+            std::error_code ec;
+            if (fs::is_regular_file(it.out, ec)) maps.push_back(it.out);
+            else missing += (missing.empty() ? L"" : L", ") + fs::path(it.out).stem().wstring();
+        }
+        if (maps.empty()) {
+            MessageBoxW(owner, L"None of these has been converted yet: convert it first, then train its bots.", L"Train bots", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (!missing.empty())
+            MessageBoxW(owner, (L"Not converted yet, so left out: " + missing).c_str(), L"Train bots", MB_OK | MB_ICONINFORMATION);
+        trainbots::open(owner, maps);
+    };
     h.reshare = [](const std::wstring &pack) -> bool {
         const PackLayout l = pack_layout();
         if (l.root.empty()) {
