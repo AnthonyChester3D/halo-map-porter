@@ -570,6 +570,7 @@ struct Job {
     std::vector<CollisionChange> collision_changes;
     std::set<std::string> reshaped_collision;   // vehicles' collision made lighter (the pair check allows it)
     std::set<std::string> fitted_radii;         // objects' bounding radius fitted (the pair check allows it)
+    std::set<std::string> merged_level_collision;   // level BSPs whose flat collision was joined (the pair check allows it)
     // What merge_map_globals added to the Xbox's HUD lists from the map's, for trim_pickup_extras to keep only what
     // the map's weapons, items and vehicles still use: the map's lists now used (item_message_text and
     // alternate_icon_text: tag paths, "" none) and how many entries the Xbox's own have; the icon sheet made from the
@@ -2581,6 +2582,7 @@ std::map<std::string, bool> level_bump_maps(Job &job, const std::vector<std::str
 std::vector<std::string> tag_dependencies(Job &job, const std::string &tag, bool recursive);
 void xbox_lods(Job &job, const std::vector<std::string> &deps);
 void xbox_portals(Job &job);
+static void merge_level_collision(Job &job);
 void water_volumes(Job &job);
 void xbox_lights(Job &job, const std::vector<std::string> &deps);
 void xbox_materials(Job &job, const std::vector<std::string> &deps);
@@ -9337,6 +9339,7 @@ void xbox_content_passes(Job &job) {
     }
     xbox_lights(job, deps);
     xbox_portals(job);
+    merge_level_collision(job);
     job.watch("the lights and portals");
     xbox_reflections(job);
     job.watch("the reflections");
@@ -9975,6 +9978,65 @@ void xbox_materials(Job &job, const std::vector<std::string> &deps) {
     if (!blend_cut.empty())
         job.note("[materials] " + count(blend_cut.size(), "blended material's", "blended materials'") +
                  " first map is a cut-out (fully clear or solid; alpha-testing would be cheaper; left as made): " + list(blend_cut));
+}
+
+// Config::xbox_merge_level_collision: a level's collision with its flat patches made of fewer, bigger surfaces, its
+// shape exactly as it was (coll::merge_flat: neighbours on one plane with the same material, flags and pathfinding
+// data joined while convex and within the engine's 8 edges a surface; corners left straight taken out). Fewer
+// surfaces and edges for every footstep, wheel and shot to gather; Cursed Halo's Tundra Biome, its flat ground a grid
+// of 1,155 squares in one place, from 40,592 surfaces to 26,481. Kept only when segments through it (20,000) hit what
+// they hit before, the same place, material and flags, every one. Not a level with breakable surfaces or pathfinding
+// edges (their indices would need remaking).
+static void merge_level_collision(Job &job) {
+    if (!job.cfg.xbox_merge_level_collision || job.analysis || job.cfg.level_shaders_only) return;
+    const std::string scen = job.scenario + ".scenario";
+    const fs::path sdir = job.owner(scen);
+    tagfile::Tag stag;
+    if (sdir.empty() || !stag.load(sdir / from_u8(scen))) return;
+    tagfile::Block bsps = stag.root().block("structure bsps");
+    std::set<std::string> done;
+    std::vector<std::string> list;
+    for (size_t i = 0; i < bsps.size(); i++) {
+        const std::string b = bsps[i].ref("structure bsp");
+        if (b.empty() || !done.insert(b).second) continue;
+        const fs::path own = job.owner(b);
+        if (own.empty() || own == job.overlay) continue;
+        tagfile::Tag rt;
+        if (!rt.load(own / from_u8(b))) continue;
+        if (rt.root().block("breakable surfaces").size() || rt.root().block("pathfinding edges").size()) continue;
+        tagfile::Block cb = rt.root().block("collision bsp");
+        if (cb.size() != 1) continue;
+        coll::Bsp in, out;
+        if (!coll::read_bsp(cb[0], in)) continue;
+        std::vector<uint32_t> key;
+        tagfile::Block pf = rt.root().block("pathfinding surfaces");
+        for (size_t k = 0; k < pf.size(); k++) key.push_back((uint32_t)pf[k].integer("data"));
+        coll::Merged m = coll::merge_flat(in, key, out);
+        if (!m.changed || m.agree < 1.0 || m.surfaces_after * 100 > m.surfaces_before * 97) continue;   // (3% fewer at least)
+        const fs::path ed = editable_owner(job, b);
+        if (ed.empty()) continue;
+        tagfile::EditTag et;
+        if (!et.load(ed / from_u8(b))) continue;
+        std::vector<tagfile::TagNode> *ecb = tagfile::block(et.root(), "collision bsp"), *epf = tagfile::block(et.root(), "pathfinding surfaces");
+        if (!ecb || ecb->size() != 1) continue;
+        coll::write_bsp((*ecb)[0], out);
+        if (epf && epf->size() == in.surfaces.size()) {
+            std::vector<tagfile::TagNode> was = *epf;
+            epf->clear();
+            for (auto s : m.surface_from) epf->push_back(was[s]);
+        }
+        if (!et.save(ed / from_u8(b))) continue;
+        job.merged_level_collision.insert(b);
+        list.push_back(fs::path(from_u8(b)).stem().u8string() + " " + thousands((long long)m.surfaces_before) + " > " +
+                       thousands((long long)m.surfaces_after) + " surfaces, " + thousands((long long)m.edges_before) + " > " +
+                       thousands((long long)m.edges_after) + " edges");
+    }
+    if (list.empty()) return;
+    std::string l;
+    for (size_t i = 0; i < list.size(); i++) l += (i ? ", " : "") + list[i];
+    job.note("[collision] made the level's flat collision of fewer, bigger surfaces, the shape exactly as it was (neighbours "
+             "on one plane with the same material, flags and AI pathfinding data joined; 20,000 segments through it hit "
+             "the same place, material and flags as before; fewer for every footstep, wheel and shot to gather): " + l);
 }
 
 // A level made without portals is one cluster: the Xbox draws everything of it in view, walls or not. Its rooms and
@@ -21520,7 +21582,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
         }
     }
     pairs::allow_cluster_changes(job.cfg.xbox_merge_clusters != 0);
-    pairs::allow_reshaped(job.reshaped_collision, job.fitted_radii);
+    pairs::allow_reshaped(job.reshaped_collision, job.fitted_radii, job.merged_level_collision);
     pairs::Result pr = pairs::check(u8(job.original), u8(xdir));
     fs::path reports = cfg.cache_dir / "reports";
     fs::create_directories(reports, ec);

@@ -3491,3 +3491,17 @@ From 1.243:
     blue, as the LODs window's "Show the triangles" does, so you can see
     how finely a level is made and where. With the graphics card's
     picture only.
+From 1.244:
+  - A level's flat collision is made of fewer, bigger surfaces, its
+    shape exactly as it was, Perfect Conversion too (the pair check
+    knows it; it stays linked). Neighbouring surfaces on one plane with
+    the same material (so ice stays ice, and every hit effect and sound
+    stays), the same flags and the same AI pathfinding data are joined
+    while they stay convex and within the engine's 8 edges a surface,
+    and corners left straight are taken out. The BSP's tree and leaves
+    stay as they are. Kept only when 20,000 segments through it hit the
+    same place, material and flags as before, every one. Fewer surfaces
+    and edges for every footstep, wheel and shot to gather. Cursed
+    Halo's Tundra Biome (its flat ground a grid): 40,592 surfaces ->
+    26,481, 76,894 edges -> 58,278; Chiron TL35 17,371 -> 12,619; Bungie's
+    Sidewinder 6,774 -> 6,404. Not a level with breakable surfaces.

@@ -95,6 +95,22 @@ struct Lightened {
 // `max_surfaces`: also made again until it has at most this many surfaces (small props: see perf.hpp).
 Lightened lighten(const Bsp &in, long budget, Bsp &out, size_t max_surfaces = (size_t)-1);
 
+// A level's collision with its flat patches made of fewer, bigger surfaces, the shape exactly as it was: neighbours on
+// one plane with the same material, flags and `key` (each surface's; a level's pathfinding data) joined while what they
+// make stays convex and within the engine's 8 edges a surface (MAXIMUM_EDGES_PER_COLLISION_SURFACE); a corner left
+// straight on every surface that has it, and on no other's corner, taken out (its two edges one). The 3D BSP (nodes,
+// planes, leaves) and the leaves' 2D trees stay as they are, each naming the surface its old one is part of now (a
+// level's leaves are its clusters' too). Breakable surfaces stay as they are.
+struct Merged {
+    bool changed = false;
+    size_t surfaces_before = 0, surfaces_after = 0, edges_before = 0, edges_after = 0, vertices_before = 0, vertices_after = 0;
+    size_t nodes2_before = 0, nodes2_after = 0;
+    std::vector<uint32_t> surface_from;   // each new surface: an old one it was made from (its key's)
+    double agree = 0;                     // segments through it that hit the same place, material and flags as before (0..1)
+    std::string why;
+};
+Merged merge_flat(const Bsp &in, const std::vector<uint32_t> &key, Bsp &out, int rays = 20000);
+
 // ---- Bungie's own collision where it fits: most custom vehicles (and their wrecks) are iterations of a stock one.
 
 // A collision model's nodes: names and BSPs.

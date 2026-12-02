@@ -14,12 +14,14 @@ namespace pairs {
 
 static thread_local bool g_cluster_changes = false;   // (allow_cluster_changes)
 void allow_cluster_changes(bool on) { g_cluster_changes = on; }
-static thread_local std::set<std::string> g_reshaped_collision, g_fitted_radii;   // (allow_reshaped: tag keys, as compare's; per thread: a batch checks maps at once)
+static thread_local std::set<std::string> g_reshaped_collision, g_fitted_radii, g_merged_bsp;   // (allow_reshaped: tag keys, as compare's; per thread: a batch checks maps at once)
 static std::string pair_key(std::string t) {
     for (auto &c : t) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
     return t;
 }
-void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii) {
+void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii, const std::set<std::string> &merged_bsp_collision) {
+    g_merged_bsp.clear();
+    for (auto &t : merged_bsp_collision) g_merged_bsp.insert(pair_key(t));
     g_reshaped_collision.clear();
     g_fitted_radii.clear();
     for (auto &t : collision) g_reshaped_collision.insert(pair_key(t));
@@ -641,6 +643,13 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
         if (g == "model_collision_geometry" && g_reshaped_collision.count(pair_key(tag)) && under(gk, "nodes")) {
             if (std::none_of(r.notes.begin(), r.notes.end(), [&](const Diff &x) { return x.tag == tag && x.field == "nodes[].bsps"; }))
                 r.notes.push_back({c, tag, "nodes[].bsps", "its collision as made", "made lighter for the Xbox (a dense vehicle's)"});
+            continue;
+        }
+        // A level's flat collision made of fewer, bigger surfaces (merge_level_collision): the same shape, materials and
+        // flags (checked as made), noted once.
+        if (g == "scenario_structure_bsp" && g_merged_bsp.count(pair_key(tag)) && (under(gk, "collision_bsp") || under(gk, "pathfinding_surfaces"))) {
+            if (std::none_of(r.notes.begin(), r.notes.end(), [&](const Diff &x) { return x.tag == tag && x.field == "collision_bsp"; }))
+                r.notes.push_back({c, tag, "collision_bsp", "its collision as made", "its flat patches of fewer, bigger surfaces (the same shape)"});
             continue;
         }
         if (object_group(g) && gk == "bounding_radius" && g_fitted_radii.count(pair_key(tag))) {

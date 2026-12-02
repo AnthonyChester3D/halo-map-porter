@@ -1771,6 +1771,227 @@ bool convex_pieces(const std::vector<Poly> &polys, const SolidGrid &grid, const 
 }
 }   // namespace
 
+// ---- merge_flat
+Merged merge_flat(const Bsp &in, const std::vector<uint32_t> &key, Bsp &out, int rays) {
+    Merged m;
+    m.surfaces_before = in.surfaces.size();
+    m.edges_before = in.edges.size();
+    m.vertices_before = in.vertices.size();
+    m.nodes2_before = in.nodes2.size();
+    const size_t ns = in.surfaces.size();
+    if (!ns) { m.why = "has no collision"; return m; }
+    // The level's own edges kept as they are (a vertex pair can have more than one: where surfaces cross or a sheet's
+    // two faces meet); each surface a ring of them.
+    struct E { uint32_t v[2], s[2]; bool live = true; };
+    std::vector<E> E_(in.edges.size());
+    for (size_t e = 0; e < in.edges.size(); e++)
+        E_[e] = {{in.edges[e].v[0], in.edges[e].v[1]}, {in.edges[e].s[0], in.edges[e].s[1]}, true};
+    std::vector<std::vector<uint32_t>> ring(ns);   // (edges, in order)
+    std::vector<char> live(ns, 1);
+    std::vector<uint32_t> into(ns);   // (what each surface was joined into)
+    for (uint32_t s = 0; s < ns; s++) into[s] = s;
+    for (uint32_t s = 0; s < ns; s++) {
+        uint32_t e = in.surfaces[s].first_edge;
+        for (int k = 0; k < 64; k++) {
+            if (e >= in.edges.size()) { m.why = "has a surface whose edges don't close"; return m; }
+            ring[s].push_back(e);
+            e = in.edges[e].next[in.edges[e].s[1] == s];
+            if (e == in.surfaces[s].first_edge) break;
+        }
+        if (e != in.surfaces[s].first_edge || ring[s].size() < 3) { m.why = "has a surface whose edges don't close"; return m; }
+    }
+    auto from = [&](uint32_t e, uint32_t s) { return E_[e].s[0] == s ? E_[e].v[0] : E_[e].v[1]; };   // (where s's ring enters it)
+    auto corners = [&](uint32_t s) { std::vector<uint32_t> c; for (auto e : ring[s]) c.push_back(from(e, s)); return c; };
+    auto same_kind = [&](uint32_t a, uint32_t b) {
+        const Surface &x = in.surfaces[a], &y = in.surfaces[b];
+        return x.plane == y.plane && x.material == y.material && x.flags == y.flags && x.breakable == y.breakable &&
+               !(x.flags & kBreakable) && (a >= key.size() || b >= key.size() || key[a] == key[b]);
+    };
+    auto P = [&](uint32_t v) { return in.vertices[v].p; };
+    auto straight = [&](uint32_t a, uint32_t x, uint32_t c) {   // x on the line a-c, between them
+        const double *A = P(a), *X = P(x), *C = P(c);
+        double u[3] = {X[0] - A[0], X[1] - A[1], X[2] - A[2]}, w[3] = {C[0] - X[0], C[1] - X[1], C[2] - X[2]};
+        double cr[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+        double lu = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]), lw = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        if (lu < 1e-9 || lw < 1e-9) return false;
+        return std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]) / (lu * lw) < 1e-7 && u[0] * w[0] + u[1] * w[1] + u[2] * w[2] > 0;
+    };
+    auto convex = [&](const std::vector<uint32_t> &r, uint32_t s) {   // (seen along its plane: no turn the other way)
+        const Plane &pl = in.planes[in.surfaces[s].plane & ~kLeaf];
+        int axis = projection_of(pl.n);
+        std::vector<std::array<double, 2>> q;
+        for (auto v : r) { double o[2]; project(P(v), axis, true, o); q.push_back({o[0], o[1]}); }
+        int sign = 0;
+        for (size_t i = 0; i < q.size(); i++) {
+            auto &a = q[i], &b = q[(i + 1) % q.size()], &c = q[(i + 2) % q.size()];
+            double cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            int sg = cr > 1e-9 ? 1 : cr < -1e-9 ? -1 : 0;
+            if (sg && sign && sg != sign) return false;
+            if (sg) sign = sg;
+        }
+        std::set<uint32_t> once(r.begin(), r.end());
+        return once.size() == r.size();
+    };
+    for (int pass = 0; pass < 64; pass++) {
+        bool any = false;
+        // Joining two neighbours across the one edge between them.
+        for (uint32_t a = 0; a < ns; a++) {
+            if (!live[a]) continue;
+            for (bool joined = true; joined;) {
+                joined = false;
+                for (size_t i = 0; i < ring[a].size() && !joined; i++) {
+                    const uint32_t e = ring[a][i];
+                    const uint32_t b = E_[e].s[0] == a ? E_[e].s[1] : E_[e].s[0];
+                    if (b == kNone || b >= ns || b == a || !live[b] || !same_kind(a, b)) continue;
+                    int between = 0;
+                    for (auto f : ring[b]) between += (E_[f].s[0] == a || E_[f].s[1] == a);
+                    if (between != 1) continue;
+                    const auto &ra = ring[a], &rb = ring[b];
+                    size_t ib = std::find(rb.begin(), rb.end(), e) - rb.begin();
+                    std::vector<uint32_t> r;
+                    for (size_t k = 1; k < ra.size(); k++) r.push_back(ra[(i + k) % ra.size()]);
+                    for (size_t k = 1; k < rb.size(); k++) r.push_back(rb[(ib + k) % rb.size()]);
+                    // (its corners, with b's edges counted as a's)
+                    std::vector<uint32_t> c;
+                    for (size_t k = 1; k < ra.size(); k++) c.push_back(from(ra[(i + k) % ra.size()], a));
+                    for (size_t k = 1; k < rb.size(); k++) c.push_back(from(rb[(ib + k) % rb.size()], b));
+                    if (r.size() > 8 || !convex(c, a)) continue;
+                    for (auto f : rb)
+                        for (int k = 0; k < 2; k++)
+                            if (E_[f].s[k] == b) E_[f].s[k] = a;
+                    E_[e].live = false;
+                    ring[a] = r;
+                    ring[b].clear();
+                    live[b] = 0;
+                    into[b] = a;
+                    joined = any = true;
+                }
+            }
+        }
+        // A corner straight on every surface that has it, with two edges only: the two made one.
+        std::map<uint32_t, std::vector<uint32_t>> at;   // (each corner's live edges)
+        for (uint32_t e = 0; e < E_.size(); e++)
+            if (E_[e].live) at[E_[e].v[0]].push_back(e), at[E_[e].v[1]].push_back(e);
+        for (auto &[x, es] : at) {
+            if (es.size() != 2) continue;
+            uint32_t e1 = es[0], e2 = es[1];
+            if (!E_[e1].live || !E_[e2].live) continue;
+            uint32_t a = E_[e1].v[0] == x ? E_[e1].v[1] : E_[e1].v[0], c = E_[e2].v[0] == x ? E_[e2].v[1] : E_[e2].v[0];
+            if (a == c || !straight(a, x, c)) continue;
+            // (the same two surfaces either side, each going through x from one edge to the other)
+            std::set<uint32_t> s1{E_[e1].s[0], E_[e1].s[1]}, s2{E_[e2].s[0], E_[e2].s[1]};
+            if (s1 != s2) continue;
+            bool ok = true;
+            for (auto s : s1)
+                if (s != kNone && (s >= ns || ring[s].size() <= 3)) ok = false;
+            if (!ok) continue;
+            // e1 takes e2's far end: the surface entering e1 toward x now reaches c
+            if (E_[e1].v[0] == x) E_[e1].v[0] = c; else E_[e1].v[1] = c;
+            // (its sides as they were: the surface that ran a->x->c runs a->c; a check that e2 ran the same way)
+            const uint32_t left1 = E_[e1].s[0];
+            const bool e2_from_x = E_[e2].v[0] == x;   // e2 runs x->c for its left surface
+            const bool e1_to_c = E_[e1].v[1] == c;     // e1 now runs a->c for its left surface
+            if ((left1 == E_[e2].s[0]) != (e2_from_x == e1_to_c)) {   // (sides wouldn't match: undo)
+                if (E_[e1].v[0] == c) E_[e1].v[0] = x; else E_[e1].v[1] = x;
+                continue;
+            }
+            E_[e2].live = false;
+            for (auto s : s1)
+                if (s != kNone) ring[s].erase(std::find(ring[s].begin(), ring[s].end(), e2));
+            any = true;
+        }
+        if (!any) break;
+    }
+    // The new surfaces, edges and vertices (as many as are left, in order).
+    out = in;
+    out.surfaces.clear();
+    out.edges.clear();
+    out.vertices.clear();
+    out.nodes2.clear();
+    std::vector<uint32_t> new_of(ns, kNone), emap(E_.size(), kNone), vmap(in.vertices.size(), kNone);
+    for (uint32_t s = 0; s < ns; s++)
+        if (live[s]) {
+            new_of[s] = (uint32_t)out.surfaces.size();
+            out.surfaces.push_back(in.surfaces[s]);
+            m.surface_from.push_back(s);
+        }
+    for (uint32_t e = 0; e < E_.size(); e++)
+        if (E_[e].live) {
+            emap[e] = (uint32_t)out.edges.size();
+            Edge ed;
+            for (int k = 0; k < 2; k++) {
+                if (vmap[E_[e].v[k]] == kNone) {
+                    vmap[E_[e].v[k]] = (uint32_t)out.vertices.size();
+                    Vertex vx = in.vertices[E_[e].v[k]];
+                    vx.first_edge = emap[e];
+                    out.vertices.push_back(vx);
+                }
+                ed.v[k] = vmap[E_[e].v[k]];
+                ed.s[k] = E_[e].s[k] == kNone || E_[e].s[k] >= ns ? E_[e].s[k] : new_of[E_[e].s[k]];
+                ed.next[k] = in.edges[e].next[k];   // (a side with no surface keeps what it had)
+            }
+            out.edges.push_back(ed);
+        }
+    for (uint32_t s = 0; s < ns; s++)
+        if (live[s]) {
+            const uint32_t f = new_of[s];
+            const auto &re = ring[s];
+            out.surfaces[f].first_edge = emap[re[0]];
+            for (size_t i = 0; i < re.size(); i++) {
+                Edge &ed = out.edges[emap[re[i]]];
+                ed.next[ed.s[0] == f ? 0 : 1] = emap[re[(i + 1) % re.size()]];
+            }
+        }
+    for (auto &ed : out.edges)
+        for (int k = 0; k < 2; k++)
+            if (ed.s[k] == kNone && ed.next[k] < emap.size()) ed.next[k] = emap[ed.next[k]] == kNone ? ed.next[k] : emap[ed.next[k]];
+    // (each old surface: the one it's part of now)
+    for (uint32_t s = 0; s < ns; s++) {
+        uint32_t r = s;
+        for (int k = 0; k < 100000 && into[r] != r; k++) r = into[r];
+        new_of[s] = live[r] ? new_of[r] : kNone;
+    }
+    auto ring_points = [&](uint32_t s) { return corners(s); };
+    // Each leaf's 2D trees as they were, each surface they name the one it's part of now: a point that was on an old
+    // surface is on the joined one that holds it, so every lookup finds what it found before.
+    out.nodes2 = in.nodes2;
+    auto remap = [&](uint32_t c) {
+        if (c == kNone || !(c & kLeaf)) return c;
+        uint32_t o = c & ~kLeaf;
+        return o < ns && new_of[o] != kNone ? new_of[o] | kLeaf : c;
+    };
+    for (auto &n : out.nodes2) n.child[0] = remap(n.child[0]), n.child[1] = remap(n.child[1]);
+    for (auto &r : out.refs) r.root = remap(r.root);
+    m.surfaces_after = out.surfaces.size();
+    m.edges_after = out.edges.size();
+    m.vertices_after = out.vertices.size();
+    m.nodes2_after = out.nodes2.size();
+    if (m.surfaces_after >= m.surfaces_before) { m.why = "has no flat patches to join"; return m; }
+    // The same shape? Segments through its box hit the same place, material and flags as before.
+    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+    for (auto &v : in.vertices)
+        for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], v.p[k]), hi[k] = std::max(hi[k], v.p[k]);
+    unsigned seed = 7;
+    auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 8 & 0xFFFF) / 65535.0; };
+    int same = 0, tried = 0;
+    for (int i = 0; i < rays; i++) {
+        double p[3], q[3], v[3];
+        for (int k = 0; k < 3; k++) p[k] = lo[k] + (hi[k] - lo[k]) * rnd(), q[k] = lo[k] + (hi[k] - lo[k]) * rnd();
+        if (i % 2) q[0] = p[0] + (rnd() - 0.5) * 2, q[1] = p[1] + (rnd() - 0.5) * 2, q[2] = p[2] - 10 * rnd();   // (short ones, mostly down: feet and wheels)
+        for (int k = 0; k < 3; k++) v[k] = q[k] - p[k];
+        Hit a = test_vector(in, p, v), b = test_vector(out, p, v);
+        tried++;
+        bool ok = (a.surface == kNone) == (b.surface == kNone);
+        if (ok && a.surface != kNone)
+            ok = std::fabs(a.t - b.t) < 1e-6 && in.surfaces[a.surface].material == out.surfaces[b.surface].material &&
+                 in.surfaces[a.surface].flags == out.surfaces[b.surface].flags && in.surfaces[a.surface].plane == out.surfaces[b.surface].plane;
+        same += ok;
+    }
+    m.agree = tried ? (double)same / tried : 1;
+    m.changed = true;
+    return m;
+}
+
 // ---- Bungie's own collision where it fits
 
 std::vector<NodeBsps> read_nodes(const tagfile::Elem &c) {

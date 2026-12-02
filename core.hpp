@@ -101,6 +101,9 @@ struct Config {
     // Vehicles' collision far denser than Bungie's (over 300 surfaces a part) made again Bungie's way, Perfect
     // Conversion too: one gather near a dense vehicle (a Wasp's 2,944 surfaces) froze the Xbox for up to a second.
     bool xbox_vehicle_collision = true;
+    // A level's flat collision made of fewer, bigger surfaces, the shape exactly as it was (core.cpp
+    // merge_level_collision), Perfect Conversion too: the pair check knows it.
+    bool xbox_merge_level_collision = true;
     // Give a level made without portals (one cluster: everything in view is drawn, walls or not) clusters and portals
     // at its doorways and corridors (portals.hpp), when that cuts what the Xbox draws.
     bool xbox_add_portals = true;
