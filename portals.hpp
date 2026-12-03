@@ -145,10 +145,11 @@ inline ViewShape console_view(bool flying = false) {
 // the portals from the camera's cluster), from `count` views where players' eyes can be (as estimate() samples them),
 // each looked at with `shape`; where and which way it looks (degrees: yaw 0 = +x, counterclockwise; pitch up). -1
 // when the level has no floors.
-// `most_front`: the most facing the camera in one view (with shape.count_front): what's left past H1U's raised cap of
-// 32,768 is dropped facing-away first (the GPU throws those away anyway), so this is what shows a real loss.
+// With shape.count_front: `most_front`, the most facing the camera in one view; `most_kept`, the most H1U keeps in one
+// view past its raised cap of 32,768: those facing the camera and those facing away whose shader isn't an opaque
+// environment shader (senv), which it draws anyway. Over 32,768 kept, that view loses its farthest.
 int busiest_view(const std::filesystem::path &bsp, const PlayArea &area, int count, const ViewShape &shape, V3 *eye = nullptr,
-                 double *yaw = nullptr, double *pitch = nullptr, int *most_front = nullptr);
+                 double *yaw = nullptr, double *pitch = nullptr, int *most_front = nullptr, int *most_kept = nullptr);
 
 // A spot on open, level ground near `near` (within `search` units across), with room `radius` units around it and
 // 2.5 up (a vehicle made there fits): the nearest one found, standing on the ground. False if none.

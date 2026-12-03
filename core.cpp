@@ -9552,9 +9552,9 @@ static void level_triangle_hint(Job &job) {
         if (own.empty()) continue;
         portals::V3 eye{};
         double yaw = 0, pitch = 0;
-        int front = -1;
-        int n = portals::busiest_view(own / from_u8(b), area, 60000, portals::console_view(flying), &eye, &yaw, &pitch, &front);
-        facing = std::max(facing, front);
+        int front = -1, kept = -1;
+        int n = portals::busiest_view(own / from_u8(b), area, 60000, portals::console_view(flying), &eye, &yaw, &pitch, &front, &kept);
+        facing = std::max(facing, kept);
         if (n <= most) continue;
         most = n;
         char w[160];
@@ -9569,10 +9569,11 @@ static void level_triangle_hint(Job &job) {
     // that many facing the camera in one view loses any of the level)
     job.note("[showcase] the busiest view draws " + thousands(most) + " level triangles (" + where + ")" +
              (most > 16384 ? ": over the Xbox's 16,384, so Halo 1 Unlimited makes room for 32,768 when it loads the map" +
-                                 std::string(most > 32768 ? (facing > 32768 ? "; one view has " + thousands(facing) +
-                                                                                  " facing the camera, more than even that holds: some of the level goes missing there"
-                                                                            : "; past that it leaves out triangles facing away first, and no view has more than " +
-                                                                                  thousands(facing) + " facing the camera, so nothing it shows goes missing")
+                                 std::string(most > 32768 ? (facing > 32768 ? "; one view keeps " + thousands(facing) +
+                                                                                  " (facing the camera, or facing away with a shader not an opaque environment one), "
+                                                                                  "more than even that holds: its farthest go missing there"
+                                                                            : "; past that it leaves out opaque triangles facing away first, and no view keeps more than " +
+                                                                                  thousands(facing) + ", so nothing it shows goes missing")
                                                           : "")
                            : "") +
              "; written in showcase.txt for Halo 1 Unlimited");

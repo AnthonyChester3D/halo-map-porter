@@ -3575,3 +3575,8 @@ From 1.253:
     camera: past Halo 1 Unlimited's raised 32,768 it leaves out triangles
     facing away first (the GPU throws those away anyway), so only more than
     32,768 facing the camera loses any of the level.
+From 1.254:
+  - The level triangle hint's log line counts what Halo 1 Unlimited keeps
+    in a view past its raised 32,768: the triangles facing the camera and
+    those facing away whose shader isn't an opaque environment shader
+    (it always draws those). Only more than 32,768 kept loses anything.
