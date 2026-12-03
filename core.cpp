@@ -9520,8 +9520,8 @@ static bool analyze_level_kept(Job &job, const fs::path &bsp, const fs::path &sc
 // whose showcase.txt says it needs it: "# h1u level_triangles <the most one view draws>" (a comment, so older H1U
 // releases that refuse unknown lines skip it; map sharing sends showcase.txt). Counted as the engine does (every
 // triangle of every subcluster drawn, through the portals from the camera's cluster), from views wherever players'
-// eyes can be in the play area, the console's 16:9 view looking level, up and steeply down (portals::console_view),
-// the busiest of the map's levels. Measured against H1U's console sweep (Dec 2026): z Sanctuary H2 pb2 26,246 exactly
+// eyes can be in the play area (and a vehicle's chase camera; over the map too with a Banshee), the console's 16:9 view
+// (86 degrees across) looking level, up and steeply down (portals::console_view), the busiest of the map's levels. Measured against H1U's console sweep (Dec 2026): z Sanctuary H2 pb2 26,246 exactly
 // (one cluster: all of it); Cursed Halo's Chiron TL35, Tundra Biome, Prison and Ring Em' Round higher than the busiest
 // frame the console saw in play (it finds views a play-through doesn't). Every map with a showcase gets the line.
 static void level_triangle_hint(Job &job) {
@@ -9532,8 +9532,19 @@ static void level_triangle_hint(Job &job) {
     tagfile::Tag stag;
     if (sdir.empty() || !stag.load(sdir / from_u8(scen))) return;
     const portals::PlayArea area = portals::play_area(sdir / from_u8(scen));
+    // (a map with a flying vehicle (a Banshee: Halo's human plane or alien fighter) is seen from over it too)
+    bool flying = false;
+    tagfile::Block vp = stag.root().block("vehicle palette");
+    for (size_t i = 0; i < vp.size() && !flying; i++) {
+        std::string v = vp[i].ref("name");
+        fs::path vo = v.empty() ? fs::path() : job.owner(v);
+        tagfile::Tag vt;
+        if (vo.empty() || !vt.load(vo / from_u8(v))) continue;
+        long t = vt.root().integer("vehicle type");
+        flying = t == 3 || t == 5;
+    }
     tagfile::Block bsps = stag.root().block("structure bsps");
-    int most = -1;
+    int most = -1, facing = -1;
     std::string where;
     for (size_t i = 0; i < bsps.size(); i++) {
         std::string b = bsps[i].ref("structure bsp");
@@ -9541,7 +9552,9 @@ static void level_triangle_hint(Job &job) {
         if (own.empty()) continue;
         portals::V3 eye{};
         double yaw = 0, pitch = 0;
-        int n = portals::busiest_view(own / from_u8(b), area, 30000, portals::console_view(), &eye, &yaw, &pitch);
+        int front = -1;
+        int n = portals::busiest_view(own / from_u8(b), area, 60000, portals::console_view(flying), &eye, &yaw, &pitch, &front);
+        facing = std::max(facing, front);
         if (n <= most) continue;
         most = n;
         char w[160];
@@ -9552,9 +9565,15 @@ static void level_triangle_hint(Job &job) {
     if (most < 0) return;
     if (job.showcase.size() >= 2 && job.showcase.compare(job.showcase.size() - 2, 2, "\r\n") != 0) job.showcase += "\r\n";
     job.showcase += "# h1u level_triangles " + std::to_string(most) + "\r\n";
+    // (past H1U's 32,768 it drops the triangles facing away first, which the GPU throws away anyway: only more than
+    // that many facing the camera in one view loses any of the level)
     job.note("[showcase] the busiest view draws " + thousands(most) + " level triangles (" + where + ")" +
              (most > 16384 ? ": over the Xbox's 16,384, so Halo 1 Unlimited makes room for 32,768 when it loads the map" +
-                                 std::string(most > 32768 ? " (and even that's short of this view)" : "")
+                                 std::string(most > 32768 ? (facing > 32768 ? "; one view has " + thousands(facing) +
+                                                                                  " facing the camera, more than even that holds: some of the level goes missing there"
+                                                                            : "; past that it leaves out triangles facing away first, and no view has more than " +
+                                                                                  thousands(facing) + " facing the camera, so nothing it shows goes missing")
+                                                          : "")
                            : "") +
              "; written in showcase.txt for Halo 1 Unlimited");
 }

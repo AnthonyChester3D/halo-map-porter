@@ -125,21 +125,30 @@ bool estimate(const std::filesystem::path &bsp, Arrangement which, const std::ve
 struct ViewShape {
     double tan_x = 0.7002075382097097, tan_y = 0.5251556536572823;
     std::vector<double> pitches;
+    std::vector<double> eye_heights;   // above the floor (a standing player's eyes, 0.62, by default)
+    bool count_front = false;          // count the triangles facing the camera too
 };
-// Halo 1 Unlimited's console view: 16:9, as tall as Halo's 4:3 one and wider (70 degrees across at 4:3), looking
-// down steeply to a little up (a player on a tower looking down draws most: Cursed Halo's Prison, Dec 2026).
-inline ViewShape console_view() {
+// Halo 1 Unlimited's console view: 16:9, as tall as Halo's 4:3 one and wider (86 degrees across: H1U's widescreen),
+// looking down steeply to a little up (a player on a tower looking down draws most: Cursed Halo's Prison, Dec 2026);
+// from a standing player's eyes, a vehicle's chase camera (about 2 up) and, on a map with flying vehicles, a Banshee
+// over it (8 and 20 up), where those are inside the level.
+inline ViewShape console_view(bool flying = false) {
     ViewShape v;
     v.tan_x = v.tan_y * 16 / 9;
     v.pitches = {-60, -40, -20, 0, 20};
+    v.eye_heights = {0.62, 2.0};
+    if (flying) v.eye_heights.insert(v.eye_heights.end(), {8.0, 20.0});
+    v.count_front = true;
     return v;
 }
 // The most level triangles one view draws (the engine's count: every triangle of every subcluster it draws, through
 // the portals from the camera's cluster), from `count` views where players' eyes can be (as estimate() samples them),
 // each looked at with `shape`; where and which way it looks (degrees: yaw 0 = +x, counterclockwise; pitch up). -1
 // when the level has no floors.
+// `most_front`: the most facing the camera in one view (with shape.count_front): what's left past H1U's raised cap of
+// 32,768 is dropped facing-away first (the GPU throws those away anyway), so this is what shows a real loss.
 int busiest_view(const std::filesystem::path &bsp, const PlayArea &area, int count, const ViewShape &shape, V3 *eye = nullptr,
-                 double *yaw = nullptr, double *pitch = nullptr);
+                 double *yaw = nullptr, double *pitch = nullptr, int *most_front = nullptr);
 
 // A spot on open, level ground near `near` (within `search` units across), with room `radius` units around it and
 // 2.5 up (a vehicle made there fits): the nearest one found, standing on the ground. False if none.

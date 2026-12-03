@@ -1245,7 +1245,7 @@ Hull clip_hull(Hull subject, const Hull &clip) {
     return subject;
 }
 
-struct View { V3 eye, right, up, fwd; };
+struct View { V3 eye, right, up, fwd; int front = -1; };   // (front: the triangles drawn facing the camera, when counted)
 
 // The level's floors: triangles facing up (Halo winds a surface's corners clockwise seen from the front) with open
 // space just above them; `cum`: their areas added up, for picking one at random by area.
@@ -1306,7 +1306,7 @@ void pieces(std::vector<int> idx, const std::vector<std::array<V3, 3>> &tri, siz
 // boxes are in that view (structure_visibility_traverse_subclusters). Returns the triangles drawn.
 int drawn_from(const View &view, int start, const std::vector<std::vector<int>> &portals_of, const std::vector<ClusterPortal> &portals,
                const std::vector<std::vector<Piece>> &pieces_of, const std::vector<std::array<V3, 3>> &tri, std::vector<int> &stamp,
-               int frame, const std::vector<std::vector<char>> *pvs = nullptr, const ViewShape *shape = nullptr) {
+               int frame, const std::vector<std::vector<char>> *pvs = nullptr, const ViewShape *shape = nullptr, int *front = nullptr) {
     const double tx = shape ? shape->tan_x : std::tan(35.0 * 3.14159265358979 / 180), ty = shape ? shape->tan_y : tx * 0.75;
     size_t nc = pieces_of.size();
     std::vector<char> on_path(nc, 0), seen(nc, 0);
@@ -1382,7 +1382,14 @@ int drawn_from(const View &view, int start, const std::vector<std::vector<int>> 
             }
             if (out) continue;
             for (int sfc : pc.s)
-                if (sfc >= 0 && sfc < (int)stamp.size() && stamp[(size_t)sfc] != frame) { stamp[(size_t)sfc] = frame; count++; }
+                if (sfc >= 0 && sfc < (int)stamp.size() && stamp[(size_t)sfc] != frame) {
+                    stamp[(size_t)sfc] = frame;
+                    count++;
+                    if (front) {   // (Halo winds a triangle's corners clockwise seen from its front)
+                        const auto &T = tri[(size_t)sfc];
+                        if (dot(cross(T[1] - T[0], T[2] - T[0]), view.eye - T[0]) < 0) ++*front;
+                    }
+                }
         }
     }
     return count;
@@ -1621,7 +1628,10 @@ bool sample(const fs::path &bsp_file, Arrangement which, const std::vector<int> 
         const auto &T = tri[(size_t)floors[std::min(k, floors.size() - 1)]];
         double u = rnd(), v = rnd();
         if (u + v > 1) { u = 1 - u; v = 1 - v; }
-        V3 eye = T[0] + (T[1] - T[0]) * u + (T[2] - T[0]) * v + V3{0, 0, 0.62};
+        const V3 floor_at = T[0] + (T[1] - T[0]) * u + (T[2] - T[0]) * v;
+        static const std::vector<double> standing{0.62};
+        for (double up : shape && !shape->eye_heights.empty() ? shape->eye_heights : standing) {
+        V3 eye = floor_at + V3{0, 0, up};
         int leaf = b.leaf_at(eye);
         if (leaf < 0 || cl[(size_t)leaf] < 0 || cl[(size_t)leaf] >= nc) continue;
         static const std::vector<double> level{0.0};
@@ -1636,10 +1646,13 @@ bool sample(const fs::path &bsp_file, Arrangement which, const std::vector<int> 
                 w.right = cross(w.fwd, V3{0, 0, 1});
                 w.right = w.right * (1 / len(w.right));
                 w.up = cross(w.right, w.fwd);
-                int n = drawn_from(w, cl[(size_t)leaf], portals_of, portals, pieces_of, tri, stamp, frame, pvs.empty() ? nullptr : &pvs, shape);
+                if (shape && shape->count_front) w.front = 0;
+                int n = drawn_from(w, cl[(size_t)leaf], portals_of, portals, pieces_of, tri, stamp, frame, pvs.empty() ? nullptr : &pvs, shape,
+                                   shape && shape->count_front ? &w.front : nullptr);
                 each(w, n, stamp, frame);
                 frame++;
             }
+        }
         }
     }
     return frame > 0;
@@ -1647,10 +1660,13 @@ bool sample(const fs::path &bsp_file, Arrangement which, const std::vector<int> 
 
 }   // namespace
 
-int busiest_view(const fs::path &bsp_file, const PlayArea &area, int count, const ViewShape &shape, V3 *eye, double *yaw, double *pitch) {
+int busiest_view(const fs::path &bsp_file, const PlayArea &area, int count, const ViewShape &shape, V3 *eye, double *yaw, double *pitch,
+                 int *most_front) {
     int most = -1;
+    if (most_front) *most_front = -1;
     sample(bsp_file, Arrangement::Own, nullptr, nullptr, area, count, nullptr,
            [&](const View &w, int n, const std::vector<int> &, int) {
+               if (most_front && w.front > *most_front) *most_front = w.front;
                if (n <= most) return;
                most = n;
                if (eye) *eye = w.eye;

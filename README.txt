@@ -3568,3 +3568,10 @@ From 1.252:
     Halo draws at most 16,384 and leaves the rest of the level out; Halo 1
     Unlimited makes room for 32,768 when it loads a map whose line says it
     needs it. The log says which view is busiest.
+From 1.253:
+  - The level triangle hint also looks from where a vehicle's chase camera
+    sits (about 2 units up) and, on a map with a Banshee, from over the map
+    (8 and 20 up). The log says the most triangles one view has facing the
+    camera: past Halo 1 Unlimited's raised 32,768 it leaves out triangles
+    facing away first (the GPU throws those away anyway), so only more than
+    32,768 facing the camera loses any of the level.
