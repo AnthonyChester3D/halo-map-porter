@@ -571,6 +571,7 @@ struct Job {
     std::set<std::string> reshaped_collision;   // vehicles' collision made lighter (the pair check allows it)
     std::set<std::string> fitted_radii;         // objects' bounding radius fitted (the pair check allows it)
     std::set<std::string> merged_level_collision;   // level BSPs whose flat collision was joined (the pair check allows it)
+    std::set<std::string> path_spheres, path_obstacles;   // collision models with spheres fitted again, objects made obstacles (refit_path_spheres)
     // What merge_map_globals added to the Xbox's HUD lists from the map's, for trim_pickup_extras to keep only what
     // the map's weapons, items and vehicles still use: the map's lists now used (item_message_text and
     // alternate_icon_text: tag paths, "" none) and how many entries the Xbox's own have; the icon sheet made from the
@@ -2583,6 +2584,7 @@ std::vector<std::string> tag_dependencies(Job &job, const std::string &tag, bool
 void xbox_lods(Job &job, const std::vector<std::string> &deps);
 void xbox_portals(Job &job);
 static void merge_level_collision(Job &job);
+static void refit_path_spheres(Job &job, const std::vector<std::string> &deps);
 void water_volumes(Job &job);
 void xbox_lights(Job &job, const std::vector<std::string> &deps);
 void xbox_materials(Job &job, const std::vector<std::string> &deps);
@@ -9335,6 +9337,7 @@ void xbox_content_passes(Job &job) {
         xbox_animations(job, deps);
         xbox_collision(job, deps);
         fit_bounding_radii(job, deps);
+        refit_path_spheres(job, deps);
         job.watch("the animations and collision");
     }
     xbox_lights(job, deps);
@@ -9978,6 +9981,101 @@ void xbox_materials(Job &job, const std::vector<std::string> &deps) {
     if (!blend_cut.empty())
         job.note("[materials] " + count(blend_cut.size(), "blended material's", "blended materials'") +
                  " first map is a cut-out (fully clear or solid; alpha-testing would be cheaper; left as made): " + list(blend_cut));
+}
+
+// Config::xbox_path_spheres: the AI's obstacle avoidance (Halo 1 Unlimited's bots' too: path_avoid_obstacles) sees a
+// scenery object or a machine only through its collision model's pathfinding spheres, each a disc to walk around.
+// Many maps' are made wrong: New Mombasa Classic's large crate (2 by 2.5 units) has one 7.6 units across, its small
+// crate one 4.2 across for a 0.64 box, Zanzibar Classic's palms one at the origin while the trunk stands 8 units away;
+// bots trained on those maps failed most of the links past them (Dec 2026: 44 of 56 by the large crate). Each one's
+// spheres fitted to what it is at walking height (coll::fit_path_spheres), where its own don't cover it or spread far
+// past it (not one made with none); and a prop flagged "not a pathfinding obstacle" that stands taller than a step, has
+// a footprint (a quarter of a square unit to 30) and spheres that cover it made one. The spheres steer the AI on the machine running it only: never sent over
+// the network, never used for collision, so a linked map stays in step with its PC map (Halo 1 Unlimited, Dec 2026).
+static void refit_path_spheres(Job &job, const std::vector<std::string> &deps) {
+    if (!job.cfg.xbox_path_spheres || job.analysis || job.cfg.level_shaders_only) return;
+    std::map<std::string, std::string> model_of;   // collision model -> the model of the first object using it
+    std::vector<std::string> flagged;               // objects with "not a pathfinding obstacle"
+    std::map<std::string, std::string> collision_of;
+    for (auto &dep : deps) {
+        if (!has_suffix(dep, ".scenery") && !has_suffix(dep, ".device_machine")) continue;
+        fs::path own = job.owner(dep);
+        tagfile::Tag ot;
+        if (own.empty() || !ot.load(own / from_u8(dep))) continue;
+        std::string c = ot.root().ref("collision model");
+        if (c.empty()) continue;
+        if (!model_of.count(c)) model_of[c] = ot.root().ref("model");
+        collision_of[dep] = c;
+        if ((long long)ot.root().num("flags") & 8) flagged.push_back(dep);
+    }
+    std::map<std::string, coll::PathFit> fits;
+    int refit = 0;
+    std::vector<std::string> named;
+    for (auto &[c, m] : model_of) {
+        fs::path own = job.owner(c);
+        tagfile::Tag ct;
+        if (own.empty() || !ct.load(own / from_u8(c))) continue;
+        coll::Rig rig;
+        tagfile::Tag mt;
+        fs::path mown = m.empty() ? fs::path() : job.owner(m);
+        if (!mown.empty() && mt.load(mown / from_u8(m))) coll::read_rig(mt.root(), rig);
+        std::vector<coll::PathSphere> old;
+        tagfile::Block ps = ct.root().block("pathfinding spheres");
+        for (size_t i = 0; i < ps.size(); i++) {
+            coll::PathSphere s;
+            s.node = (int)ps[i].integer("node");
+            for (int k = 0; k < 3; k++) s.c[k] = ps[i].num("center", k);
+            s.r = ps[i].num("radius");
+            old.push_back(s);
+        }
+        coll::PathFit f = coll::fit_path_spheres(coll::read_nodes(ct.root()), rig.world, old);
+        fits[c] = f;
+        if (!f.refit) continue;
+        const fs::path ed = editable_owner(job, c);
+        tagfile::EditTag et;
+        if (ed.empty() || !et.load(ed / from_u8(c))) continue;
+        std::vector<tagfile::TagNode> *eps = tagfile::block(et.root(), "pathfinding spheres");
+        if (!eps) continue;
+        const int sid = tagfile::block_struct(et.root(), "pathfinding spheres");
+        eps->clear();
+        for (auto &s : f.spheres) {
+            tagfile::TagNode n = tagfile::new_node(sid);
+            tagfile::set_num(n, "node", s.node);
+            for (int k = 0; k < 3; k++) tagfile::set_num(n, "center", s.c[k], k);
+            tagfile::set_num(n, "radius", s.r);
+            eps->push_back(n);
+        }
+        if (!et.save(ed / from_u8(c))) continue;
+        job.path_spheres.insert(c);
+        refit++;
+        if (named.size() < 6) {
+            char b[200];
+            snprintf(b, sizeof b, "%s (its %zu covered %d%% of it and %.1f times its area; now %zu)", fs::path(from_u8(c)).stem().u8string().c_str(),
+                     old.size(), (int)std::lround(f.old_cover * 100), f.old_spread, f.spheres.size());
+            named.push_back(b);
+        }
+    }
+    int made = 0;
+    for (auto &o : flagged) {
+        auto it = fits.find(collision_of[o]);
+        if (it == fits.end() || !it->second.at_height || it->second.top <= 0.35 || it->second.area < 0.25 || it->second.area > 30 ||
+            (!it->second.refit && it->second.old_cover < 0.8))   // (spheres that cover it: its own, or fitted)
+            continue;
+        const fs::path ed = editable_owner(job, o);
+        tagfile::EditTag et;
+        if (ed.empty() || !et.load(ed / from_u8(o))) continue;
+        tagfile::set_num(et.root(), "flags", (double)((long long)tagfile::get_num(et.root(), "flags") & ~8LL));
+        if (!et.save(ed / from_u8(o))) continue;
+        job.path_obstacles.insert(o);
+        made++;
+    }
+    if (!refit && !made) return;
+    std::string l;
+    for (size_t i = 0; i < named.size(); i++) l += (i ? ", " : "") + named[i];
+    job.note("[bots] fitted the pathfinding spheres (the AI's and the bots' obstacles to walk round) of " + std::to_string(refit) +
+             " scenery or machine collision model" + (refit == 1 ? "" : "s") + " to what each is at walking height" +
+             (l.empty() ? std::string() : ": " + l + (refit > (int)named.size() ? ", ..." : "")) +
+             (made ? "; made " + std::to_string(made) + " prop" + (made == 1 ? "" : "s") + " flagged \"not a pathfinding obstacle\" obstacles" : std::string()));
 }
 
 // Config::xbox_merge_level_collision: a level's collision with its flat patches made of fewer, bigger surfaces, its
@@ -21591,7 +21689,7 @@ static void perfect_link(Job &job, const fs::path &output, const std::string &st
         }
     }
     pairs::allow_cluster_changes(job.cfg.xbox_merge_clusters != 0);
-    pairs::allow_reshaped(job.reshaped_collision, job.fitted_radii, job.merged_level_collision);
+    pairs::allow_reshaped(job.reshaped_collision, job.fitted_radii, job.merged_level_collision, job.path_spheres, job.path_obstacles);
     pairs::Result pr = pairs::check(u8(job.original), u8(xdir));
     fs::path reports = cfg.cache_dir / "reports";
     fs::create_directories(reports, ec);

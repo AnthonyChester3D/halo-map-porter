@@ -104,6 +104,10 @@ struct Config {
     // A level's flat collision made of fewer, bigger surfaces, the shape exactly as it was (core.cpp
     // merge_level_collision), Perfect Conversion too: the pair check knows it.
     bool xbox_merge_level_collision = true;
+    // Scenery's and machines' pathfinding spheres fitted to what they are at walking height where theirs don't fit
+    // (core.cpp refit_path_spheres), and big props flagged "not a pathfinding obstacle" made obstacles, Perfect
+    // Conversion too: the AI and Halo 1 Unlimited's bots walk round them. The pair check knows it.
+    bool xbox_path_spheres = true;
     // Give a level made without portals (one cluster: everything in view is drawn, walls or not) clusters and portals
     // at its doorways and corridors (portals.hpp), when that cuts what the Xbox draws.
     bool xbox_add_portals = true;

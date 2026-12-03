@@ -2315,4 +2315,219 @@ Lightened lighten(const Bsp &in, long budget, Bsp &out, size_t max_surfaces) {
 
 std::vector<double> thickness_profile(const Bsp &b, int samples) { return thicknesses(b, samples); }
 
+
+PathFit fit_path_spheres(const std::vector<NodeBsps> &nodes, const std::vector<std::array<double, 12>> &world,
+                         const std::vector<PathSphere> &old) {
+    PathFit f;
+    const double zlo = 0.05, zhi = 1.0;
+    using P2 = std::array<double, 2>;
+    auto xf = [&](size_t n, const double *p, double *o) {
+        if (n >= world.size()) { for (int k = 0; k < 3; k++) o[k] = p[k]; return; }
+        const auto &m = world[n];
+        for (int i = 0; i < 3; i++) o[i] = m[i * 3] * p[0] + m[i * 3 + 1] * p[1] + m[i * 3 + 2] * p[2] + m[9 + i];
+    };
+    // Each surface cut to the walking height, seen from above.
+    std::vector<std::vector<P2>> polys;
+    double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
+    for (size_t n = 0; n < nodes.size(); n++)
+        for (const Bsp &b : nodes[n].bsps)
+            for (uint32_t s = 0; s < b.surfaces.size(); s++) {
+                std::vector<std::array<double, 3>> ring;
+                uint32_t e = b.surfaces[s].first_edge;
+                for (int k = 0; k < 64 && e < b.edges.size(); k++) {
+                    const Edge &ed = b.edges[e];
+                    const bool right = ed.s[1] == s;
+                    if (ed.v[right] >= b.vertices.size()) break;
+                    std::array<double, 3> q;
+                    xf(n, b.vertices[ed.v[right]].p, q.data());
+                    f.top = std::max(f.top, q[2]);
+                    ring.push_back(q);
+                    e = ed.next[right];
+                    if (e == b.surfaces[s].first_edge) break;
+                }
+                for (int side = 0; side < 2 && ring.size() >= 2; side++) {   // (clipped: above zlo, then below zhi)
+                    std::vector<std::array<double, 3>> out;
+                    for (size_t i = 0; i < ring.size(); i++) {
+                        const auto &a = ring[i], &c = ring[(i + 1) % ring.size()];
+                        auto in = [&](const std::array<double, 3> &v) { return side == 0 ? v[2] >= zlo : v[2] <= zhi; };
+                        const double lim = side == 0 ? zlo : zhi;
+                        if (in(a)) out.push_back(a);
+                        if (in(a) != in(c)) {
+                            double t = (lim - a[2]) / (c[2] - a[2]);
+                            out.push_back({a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t, lim});
+                        }
+                    }
+                    ring = out;
+                }
+                if (ring.size() < 2) continue;
+                std::vector<P2> pg;
+                for (auto &v : ring) {
+                    pg.push_back({v[0], v[1]});
+                    for (int k = 0; k < 2; k++) { lo[k] = std::min(lo[k], v[k]); hi[k] = std::max(hi[k], v[k]); }
+                }
+                polys.push_back(std::move(pg));
+            }
+    if (polys.empty()) { f.why = "nothing of it at walking height"; return f; }
+    f.at_height = true;
+    // A grid over it: each surface's outline and inside marked, then everything the outside can't reach filled.
+    const double span = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+    const double cell = std::max(0.04, span / 300);
+    const int W = (int)std::ceil((hi[0] - lo[0]) / cell) + 3, H = (int)std::ceil((hi[1] - lo[1]) / cell) + 3;
+    const double ox = lo[0] - cell, oy = lo[1] - cell;
+    std::vector<uint8_t> g((size_t)W * H, 0);
+    auto mark = [&](double x, double y) {
+        int i = (int)((x - ox) / cell), j = (int)((y - oy) / cell);
+        if (i >= 0 && j >= 0 && i < W && j < H) g[(size_t)j * W + i] = 1;
+    };
+    for (auto &pg : polys) {
+        for (size_t i = 0; i < pg.size(); i++) {
+            const P2 &a = pg[i], &c = pg[(i + 1) % pg.size()];
+            const double len = std::hypot(c[0] - a[0], c[1] - a[1]);
+            const int steps = std::max(1, (int)(len / (cell * 0.5)));
+            for (int k = 0; k <= steps; k++) mark(a[0] + (c[0] - a[0]) * k / steps, a[1] + (c[1] - a[1]) * k / steps);
+        }
+        double plo[2] = {1e30, 1e30}, phi[2] = {-1e30, -1e30};
+        for (auto &v : pg)
+            for (int k = 0; k < 2; k++) { plo[k] = std::min(plo[k], v[k]); phi[k] = std::max(phi[k], v[k]); }
+        for (int j = std::max(0, (int)((plo[1] - oy) / cell)); j < H && oy + j * cell <= phi[1]; j++)
+            for (int i = std::max(0, (int)((plo[0] - ox) / cell)); i < W && ox + i * cell <= phi[0]; i++) {
+                const double x = ox + (i + 0.5) * cell, y = oy + (j + 0.5) * cell;
+                bool inside = false;
+                for (size_t a = 0, c = pg.size() - 1; a < pg.size(); c = a++)
+                    if ((pg[a][1] > y) != (pg[c][1] > y) && x < (pg[c][0] - pg[a][0]) * (y - pg[a][1]) / (pg[c][1] - pg[a][1]) + pg[a][0])
+                        inside = !inside;
+                if (inside) g[(size_t)j * W + i] = 1;
+            }
+    }
+    {
+        std::vector<uint8_t> outside((size_t)W * H, 0);
+        std::vector<int> q;
+        for (int i = 0; i < W; i++) for (int j : {0, H - 1}) if (!g[(size_t)j * W + i]) { outside[(size_t)j * W + i] = 1; q.push_back(j * W + i); }
+        for (int j = 0; j < H; j++) for (int i : {0, W - 1}) if (!g[(size_t)j * W + i] && !outside[(size_t)j * W + i]) { outside[(size_t)j * W + i] = 1; q.push_back(j * W + i); }
+        for (size_t k = 0; k < q.size(); k++) {
+            int i = q[k] % W, j = q[k] / W;
+            const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (auto &d : nb) {
+                int a = i + d[0], b = j + d[1];
+                if (a < 0 || b < 0 || a >= W || b >= H) continue;
+                size_t x = (size_t)b * W + a;
+                if (g[x] || outside[x]) continue;
+                outside[x] = 1;
+                q.push_back(b * W + a);
+            }
+        }
+        for (size_t x = 0; x < g.size(); x++) g[x] = !outside[x];
+    }
+    std::vector<P2> cells;
+    for (int j = 0; j < H; j++)
+        for (int i = 0; i < W; i++)
+            if (g[(size_t)j * W + i]) cells.push_back({ox + (i + 0.5) * cell, oy + (j + 0.5) * cell});
+    f.area = cells.size() * cell * cell;
+    // The old spheres as discs at walking height: how much of it they cover, and how much they spread over.
+    struct Disc { double x, y, r; };
+    auto spread_of = [&](const std::vector<Disc> &ds) {
+        if (ds.empty() || f.area <= 0) return 0.0;
+        double a0 = 1e30, a1 = 1e30, b0 = -1e30, b1 = -1e30;
+        for (auto &d : ds) { a0 = std::min(a0, d.x - d.r); a1 = std::min(a1, d.y - d.r); b0 = std::max(b0, d.x + d.r); b1 = std::max(b1, d.y + d.r); }
+        const double c2 = std::max(cell, std::max(b0 - a0, b1 - a1) / 200);
+        long n = 0;
+        for (double y = a1 + c2 / 2; y < b1; y += c2)
+            for (double x = a0 + c2 / 2; x < b0; x += c2)
+                for (auto &d : ds)
+                    if ((x - d.x) * (x - d.x) + (y - d.y) * (y - d.y) <= d.r * d.r) { n++; break; }
+        return n * c2 * c2 / f.area;
+    };
+    std::vector<Disc> od;
+    for (auto &s : old) {
+        double c[3];
+        xf((size_t)s.node, s.c, c);
+        const double dz = c[2] < zlo ? zlo - c[2] : c[2] > zhi ? c[2] - zhi : 0;
+        if (s.r > dz) od.push_back({c[0], c[1], std::sqrt(s.r * s.r - dz * dz)});
+    }
+    long covered = 0;
+    for (auto &p : cells)
+        for (auto &d : od)
+            if ((p[0] - d.x) * (p[0] - d.x) + (p[1] - d.y) * (p[1] - d.y) <= d.r * d.r) { covered++; break; }
+    f.old_cover = cells.empty() ? 1 : (double)covered / cells.size();
+    f.old_spread = spread_of(od);
+    if (old.empty()) { f.why = "none of its own (made without on purpose: an overhead sign, say)"; return f; }
+    if (od.empty()) { f.why = "its own aren't at walking height (left as made: the object may hang in the air)"; return f; }
+    if (f.area > 30) { f.why = "over 30 square units at walking height"; return f; }
+    if (f.top <= 0.35) { f.why = "low enough to step over"; return f; }
+    if (f.old_cover >= 0.8 && f.old_spread <= 2.5) { f.why = "its own already fit"; return f; }
+    // A few discs: the fewest (12 at most) whose areas add up to no more than 2.6 times its, none over 1.5 in radius.
+    std::vector<P2> pts = cells;
+    if (pts.size() > 6000) {
+        std::vector<P2> sub;
+        const size_t step = pts.size() / 6000 + 1;
+        for (size_t i = 0; i < pts.size(); i += step) sub.push_back(pts[i]);
+        pts = sub;
+    }
+    std::vector<Disc> best;
+    for (int n = 1; n <= 12; n++) {
+        std::vector<P2> ctr;
+        P2 m{0, 0};
+        for (auto &p : pts) { m[0] += p[0] / pts.size(); m[1] += p[1] / pts.size(); }
+        auto far_from = [&](const std::vector<P2> &cs) {
+            double bd = -1;
+            P2 bp = pts[0];
+            for (auto &p : pts) {
+                double d = 1e30;
+                for (auto &c : cs) d = std::min(d, std::hypot(p[0] - c[0], p[1] - c[1]));
+                if (d > bd) { bd = d; bp = p; }
+            }
+            return bp;
+        };
+        ctr.push_back(n == 1 ? m : far_from({m}));
+        while ((int)ctr.size() < n) ctr.push_back(far_from(ctr));
+        std::vector<int> own(pts.size(), 0);
+        for (int it = 0; it < 12; it++) {
+            std::vector<std::array<double, 3>> sum(ctr.size(), {0, 0, 0});
+            for (size_t i = 0; i < pts.size(); i++) {
+                int bi = 0;
+                double bd = 1e30;
+                for (size_t c = 0; c < ctr.size(); c++) {
+                    double d = std::hypot(pts[i][0] - ctr[c][0], pts[i][1] - ctr[c][1]);
+                    if (d < bd) { bd = d; bi = (int)c; }
+                }
+                own[i] = bi;
+                sum[(size_t)bi][0] += pts[i][0];
+                sum[(size_t)bi][1] += pts[i][1];
+                sum[(size_t)bi][2] += 1;
+            }
+            for (size_t c = 0; c < ctr.size(); c++)
+                if (sum[c][2] > 0) ctr[c] = {sum[c][0] / sum[c][2], sum[c][1] / sum[c][2]};
+        }
+        std::vector<Disc> ds;
+        for (size_t c = 0; c < ctr.size(); c++) {
+            double r = 0;
+            for (size_t i = 0; i < pts.size(); i++)
+                if (own[i] == (int)c) r = std::max(r, std::hypot(pts[i][0] - ctr[c][0], pts[i][1] - ctr[c][1]));
+            if (r > 0 || n == 1) ds.push_back({ctr[c][0], ctr[c][1], r + cell * 0.71});
+        }
+        double total = 0, rmax = 0;
+        for (auto &d : ds) { total += 3.14159265 * d.r * d.r; rmax = std::max(rmax, d.r); }
+        best = ds;
+        if (total <= 2.6 * f.area && rmax <= 1.5) break;
+    }
+    // (at the middle of the walking height, on the first node: its place undone)
+    std::array<double, 12> inv{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    if (!world.empty()) {
+        const auto &m = world[0];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) inv[i * 3 + j] = m[j * 3 + i];
+        for (int i = 0; i < 3; i++) inv[9 + i] = -(inv[i * 3] * m[9] + inv[i * 3 + 1] * m[10] + inv[i * 3 + 2] * m[11]);
+    }
+    for (auto &d : best) {
+        PathSphere s;
+        const double c[3] = {d.x, d.y, (zlo + zhi) / 2};
+        for (int i = 0; i < 3; i++) s.c[i] = inv[i * 3] * c[0] + inv[i * 3 + 1] * c[1] + inv[i * 3 + 2] * c[2] + inv[9 + i];
+        s.r = d.r;
+        f.spheres.push_back(s);
+    }
+    f.refit = true;
+    return f;
+}
+
 }   // namespace coll
+

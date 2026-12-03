@@ -3545,3 +3545,18 @@ From 1.250:
     its Dec 2026 fix dropped them on a second run: Cliffhanger Final,
     Ancient Sanctuary): the porter's header goes back on top and the
     training is kept, as converting the map again already did.
+From 1.251:
+  - Scenery's and machines' pathfinding spheres (the AI's and Halo 1
+    Unlimited's bots' obstacles to walk round: each one a disc) fitted to
+    what each prop is at walking height, where the map's own don't cover
+    it or spread far past it. Many maps' are wrong: New Mombasa Classic's
+    large crate (2 by 2.5 units) had one 7.6 units across, Zanzibar
+    Classic's palms one at the origin with the trunk 8 units away; bots
+    trained on those maps failed most of the links past them. A few discs
+    at most 1.5 in radius cover each prop now. Props made with none, or
+    with theirs nowhere near walking height (an overhead sign), buildings
+    and anything a step high are left as made. A prop flagged "not a
+    pathfinding obstacle" that's taller than a step is made one. Perfect
+    Conversion too: the spheres only steer the AI on the machine running
+    it, so a linked map stays in step (Halo 1 Unlimited); the pair check
+    notes them.

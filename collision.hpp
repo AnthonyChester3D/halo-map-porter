@@ -138,6 +138,28 @@ struct StockFit {
 };
 StockFit fit_stock(const std::vector<NodeBsps> &own, const Rig &own_rig, const std::vector<NodeBsps> &stock, const Rig &stock_rig);
 
+// Pathfinding spheres (a collision model's "pathfinding spheres": the AI's and Halo 1 Unlimited's bots' obstacle
+// avoidance sees an object only through them, each a disc to walk around) fitted to what the object is at walking
+// height: its collision between 0.05 and 1 unit above its origin (where it stands on the ground), as seen from above,
+// enclosed parts filled. A few discs (12 at most) that cover all of it with little to spare. `world`: each node's place
+// at rest (read_rig). New ones: the fewest whose areas add up to no more than 2.6 times its, none over 1.5 in radius.
+// The old spheres are kept when they already cover 4 in 5 of it without spreading over more than two and a half times
+// its area; and an object with none, or none reaching walking height (made so on purpose: walking height is taken from
+// its origin, and an overhead sign's origin is up in the air), nothing at walking height, no more than 0.35 high (bots step over it), or
+// bigger than 30 square units there (a building, a platform), isn't touched.
+struct PathSphere { int node = 0; double c[3] = {0, 0, 0}, r = 0; };
+struct PathFit {
+    bool at_height = false;      // something of it between 0.05 and 1 unit up
+    double area = 0;             // its footprint there (square units)
+    double top = 0;              // its highest point above its origin
+    double old_cover = 0, old_spread = 0;   // the old spheres: the share of it they cover; the area they cover over its
+    bool refit = false;          // the spheres made new (`spheres`)
+    std::string why;             // not refit: why
+    std::vector<PathSphere> spheres;
+};
+PathFit fit_path_spheres(const std::vector<NodeBsps> &nodes, const std::vector<std::array<double, 12>> &world,
+                         const std::vector<PathSphere> &old);
+
 // From points spread over the surfaces, the distance straight in to the far side (sorted): how thin the shape is.
 std::vector<double> thickness_profile(const Bsp &b, int samples = 3000);
 

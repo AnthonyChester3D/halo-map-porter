@@ -14,12 +14,17 @@ namespace pairs {
 
 static thread_local bool g_cluster_changes = false;   // (allow_cluster_changes)
 void allow_cluster_changes(bool on) { g_cluster_changes = on; }
-static thread_local std::set<std::string> g_reshaped_collision, g_fitted_radii, g_merged_bsp;   // (allow_reshaped: tag keys, as compare's; per thread: a batch checks maps at once)
+static thread_local std::set<std::string> g_reshaped_collision, g_fitted_radii, g_merged_bsp, g_path_spheres, g_path_obstacles;   // (allow_reshaped: tag keys, as compare's; per thread: a batch checks maps at once)
 static std::string pair_key(std::string t) {
     for (auto &c : t) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
     return t;
 }
-void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii, const std::set<std::string> &merged_bsp_collision) {
+void allow_reshaped(const std::set<std::string> &collision, const std::set<std::string> &radii, const std::set<std::string> &merged_bsp_collision,
+                    const std::set<std::string> &path_spheres, const std::set<std::string> &path_obstacles) {
+    g_path_spheres.clear();
+    g_path_obstacles.clear();
+    for (auto &t : path_spheres) g_path_spheres.insert(pair_key(t));
+    for (auto &t : path_obstacles) g_path_obstacles.insert(pair_key(t));
     g_merged_bsp.clear();
     for (auto &t : merged_bsp_collision) g_merged_bsp.insert(pair_key(t));
     g_reshaped_collision.clear();
@@ -651,6 +656,17 @@ void compare(const std::string &tag, const std::string &g, Flat a, Flat b, Resul
             if (std::none_of(r.notes.begin(), r.notes.end(), [&](const Diff &x) { return x.tag == tag && x.field == "collision_bsp"; }))
                 r.notes.push_back({c, tag, "collision_bsp", "its collision as made", "its flat patches of fewer, bigger surfaces (the same shape)"});
             continue;
+        }
+        // Pathfinding spheres fitted to the object at walking height (refit_path_spheres), noted once; an object made a
+        // pathfinding obstacle (its "not a pathfinding obstacle" flag off).
+        if (g == "model_collision_geometry" && g_path_spheres.count(pair_key(tag)) && under(gk, "pathfinding_spheres")) {
+            if (std::none_of(r.notes.begin(), r.notes.end(), [&](const Diff &x) { return x.tag == tag && x.field == "pathfinding_spheres"; }))
+                r.notes.push_back({c, tag, "pathfinding_spheres", "its own", "fitted to it at walking height (they steer the AI only)"});
+            continue;
+        }
+        if (object_group(g) && g_path_obstacles.count(pair_key(tag)) && (gk == "flags" || under(gk, "flags"))) {
+            d.xbox += " (a pathfinding obstacle: the AI walks round it)";
+            note = true;
         }
         if (object_group(g) && gk == "bounding_radius" && g_fitted_radii.count(pair_key(tag))) {
             d.xbox += " (fitted to the object)";
