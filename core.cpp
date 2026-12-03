@@ -2585,6 +2585,7 @@ void xbox_lods(Job &job, const std::vector<std::string> &deps);
 void xbox_portals(Job &job);
 static void merge_level_collision(Job &job);
 static void refit_path_spheres(Job &job, const std::vector<std::string> &deps);
+static void level_triangle_hint(Job &job);
 void water_volumes(Job &job);
 void xbox_lights(Job &job, const std::vector<std::string> &deps);
 void xbox_materials(Job &job, const std::vector<std::string> &deps);
@@ -3565,7 +3566,10 @@ Result run_build(Job &job, const std::string &scenario, const fs::path &output, 
         xbox_scenery_sizes(job, deps);
         xbox_lods(job, deps);
         xbox_scenery(job, deps);   // (its copies were taken out above with the levels of detail's)
-        if (!job.analysis && !cfg.xbox_prepare_only) level_extras_for_update(job);
+        if (!job.analysis && !cfg.xbox_prepare_only) {
+            level_extras_for_update(job);
+            level_triangle_hint(job);
+        }
         // The scripts window's edits changed since the tags were prepared (or were taken back): the scripts again, as
         // they are now (the rest of the map as prepared).
         if (!job.analysis && !cfg.xbox_prepare_only && user_scripts_hash(cfg) != job.scripts_hash) {
@@ -9345,6 +9349,7 @@ void xbox_content_passes(Job &job) {
     merge_level_collision(job);
     job.watch("the lights and portals");
     xbox_reflections(job);
+    level_triangle_hint(job);
     job.watch("the reflections");
     if (!job.cfg.level_shaders_only) {   // (after the level is measured: the window shows the fog as the map has it)
         xbox_fog(job);
@@ -9508,6 +9513,50 @@ static bool analyze_level_kept(Job &job, const fs::path &bsp, const fs::path &sc
         store_blob(job.cfg, key, rec, "");
     }
     return true;
+}
+
+// Halo 1 Unlimited's hint for the Xbox's level triangle cap (its request, Dec 2026): retail Halo draws at most 16,384
+// level triangles a frame and leaves the rest of the level out; H1U borrows the memory for 32,768 at load for a map
+// whose showcase.txt says it needs it: "# h1u level_triangles <the most one view draws>" (a comment, so older H1U
+// releases that refuse unknown lines skip it; map sharing sends showcase.txt). Counted as the engine does (every
+// triangle of every subcluster drawn, through the portals from the camera's cluster), from views wherever players'
+// eyes can be in the play area, the console's 16:9 view looking level, up and steeply down (portals::console_view),
+// the busiest of the map's levels. Measured against H1U's console sweep (Dec 2026): z Sanctuary H2 pb2 26,246 exactly
+// (one cluster: all of it); Cursed Halo's Chiron TL35, Tundra Biome, Prison and Ring Em' Round higher than the busiest
+// frame the console saw in play (it finds views a play-through doesn't). Every map with a showcase gets the line.
+static void level_triangle_hint(Job &job) {
+    if (job.target != Game::Xbox || job.analysis || job.showcase.empty() || job.showcase.find("# h1u level_triangles") != std::string::npos)
+        return;
+    std::string scen = job.scenario + ".scenario";
+    fs::path sdir = job.owner(scen);
+    tagfile::Tag stag;
+    if (sdir.empty() || !stag.load(sdir / from_u8(scen))) return;
+    const portals::PlayArea area = portals::play_area(sdir / from_u8(scen));
+    tagfile::Block bsps = stag.root().block("structure bsps");
+    int most = -1;
+    std::string where;
+    for (size_t i = 0; i < bsps.size(); i++) {
+        std::string b = bsps[i].ref("structure bsp");
+        fs::path own = b.empty() ? fs::path() : job.owner(b);
+        if (own.empty()) continue;
+        portals::V3 eye{};
+        double yaw = 0, pitch = 0;
+        int n = portals::busiest_view(own / from_u8(b), area, 30000, portals::console_view(), &eye, &yaw, &pitch);
+        if (n <= most) continue;
+        most = n;
+        char w[160];
+        snprintf(w, sizeof w, "%s, from (%.1f %.1f %.1f) looking %.0f degrees round and %.0f %s", fs::path(from_u8(b)).stem().u8string().c_str(),
+                 eye[0], eye[1], eye[2], yaw < 0 ? yaw + 360 : yaw, std::fabs(pitch), pitch < 0 ? "down" : "up");
+        where = w;
+    }
+    if (most < 0) return;
+    if (job.showcase.size() >= 2 && job.showcase.compare(job.showcase.size() - 2, 2, "\r\n") != 0) job.showcase += "\r\n";
+    job.showcase += "# h1u level_triangles " + std::to_string(most) + "\r\n";
+    job.note("[showcase] the busiest view draws " + thousands(most) + " level triangles (" + where + ")" +
+             (most > 16384 ? ": over the Xbox's 16,384, so Halo 1 Unlimited makes room for 32,768 when it loads the map" +
+                                 std::string(most > 32768 ? " (and even that's short of this view)" : "")
+                           : "") +
+             "; written in showcase.txt for Halo 1 Unlimited");
 }
 
 // A build from prepared tags (job.update): the showcase flythrough and perf tour a conversion makes while it measures

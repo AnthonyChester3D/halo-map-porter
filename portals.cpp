@@ -1306,8 +1306,8 @@ void pieces(std::vector<int> idx, const std::vector<std::array<V3, 3>> &tri, siz
 // boxes are in that view (structure_visibility_traverse_subclusters). Returns the triangles drawn.
 int drawn_from(const View &view, int start, const std::vector<std::vector<int>> &portals_of, const std::vector<ClusterPortal> &portals,
                const std::vector<std::vector<Piece>> &pieces_of, const std::vector<std::array<V3, 3>> &tri, std::vector<int> &stamp,
-               int frame, const std::vector<std::vector<char>> *pvs = nullptr) {
-    const double tx = std::tan(35.0 * 3.14159265358979 / 180), ty = tx * 0.75;
+               int frame, const std::vector<std::vector<char>> *pvs = nullptr, const ViewShape *shape = nullptr) {
+    const double tx = shape ? shape->tan_x : std::tan(35.0 * 3.14159265358979 / 180), ty = shape ? shape->tan_y : tx * 0.75;
     size_t nc = pieces_of.size();
     std::vector<char> on_path(nc, 0), seen(nc, 0);
     std::vector<std::array<double, 4>> rect(nc, {1e9, 1e9, -1e9, -1e9});
@@ -1513,7 +1513,7 @@ namespace {
 bool sample(const fs::path &bsp_file, Arrangement which, const std::vector<int> *cl_in, const std::vector<ClusterPortal> *portals_in,
             const PlayArea &area, int max_views, int *triangles,
             const std::function<void(const View &, int, const std::vector<int> &, int)> &each,
-            const std::vector<std::vector<char>> *pvs_in = nullptr, int chunk = 0) {
+            const std::vector<std::vector<char>> *pvs_in = nullptr, int chunk = 0, const ViewShape *shape = nullptr) {
     tagfile::Tag t;
     if (!t.load(bsp_file)) return false;
     tagfile::Elem r = t.root();
@@ -1624,22 +1624,42 @@ bool sample(const fs::path &bsp_file, Arrangement which, const std::vector<int> 
         V3 eye = T[0] + (T[1] - T[0]) * u + (T[2] - T[0]) * v + V3{0, 0, 0.62};
         int leaf = b.leaf_at(eye);
         if (leaf < 0 || cl[(size_t)leaf] < 0 || cl[(size_t)leaf] >= nc) continue;
+        static const std::vector<double> level{0.0};
+        const std::vector<double> &pitches = shape && !shape->pitches.empty() ? shape->pitches : level;
         for (int dir = 0; dir < 6; dir++) {
             double yaw = dir * 3.14159265358979 / 3 + rnd() * 0.5;
-            View w;
-            w.eye = eye;
-            w.fwd = {std::cos(yaw), std::sin(yaw), 0};
-            w.up = {0, 0, 1};
-            w.right = cross(w.fwd, w.up);
-            int n = drawn_from(w, cl[(size_t)leaf], portals_of, portals, pieces_of, tri, stamp, frame, pvs.empty() ? nullptr : &pvs);
-            each(w, n, stamp, frame);
-            frame++;
+            for (double pitch : pitches) {
+                const double pr = pitch * 3.14159265358979 / 180;
+                View w;
+                w.eye = eye;
+                w.fwd = {std::cos(yaw) * std::cos(pr), std::sin(yaw) * std::cos(pr), std::sin(pr)};
+                w.right = cross(w.fwd, V3{0, 0, 1});
+                w.right = w.right * (1 / len(w.right));
+                w.up = cross(w.right, w.fwd);
+                int n = drawn_from(w, cl[(size_t)leaf], portals_of, portals, pieces_of, tri, stamp, frame, pvs.empty() ? nullptr : &pvs, shape);
+                each(w, n, stamp, frame);
+                frame++;
+            }
         }
     }
     return frame > 0;
 }
 
 }   // namespace
+
+int busiest_view(const fs::path &bsp_file, const PlayArea &area, int count, const ViewShape &shape, V3 *eye, double *yaw, double *pitch) {
+    int most = -1;
+    sample(bsp_file, Arrangement::Own, nullptr, nullptr, area, count, nullptr,
+           [&](const View &w, int n, const std::vector<int> &, int) {
+               if (n <= most) return;
+               most = n;
+               if (eye) *eye = w.eye;
+               if (yaw) *yaw = std::atan2(w.fwd[1], w.fwd[0]) * 180 / 3.14159265358979;
+               if (pitch) *pitch = std::asin(std::max(-1.0, std::min(1.0, w.fwd[2]))) * 180 / 3.14159265358979;
+           },
+           nullptr, 0, &shape);
+    return most;
+}
 
 bool estimate(const fs::path &bsp_file, Arrangement which, const std::vector<int> *cl_in, const std::vector<ClusterPortal> *portals_in,
               Drawn &out, const PlayArea &area, const std::vector<std::vector<char>> *pvs, int chunk) {

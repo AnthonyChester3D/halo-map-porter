@@ -3560,3 +3560,11 @@ From 1.251:
     Conversion too: the spheres only steer the AI on the machine running
     it, so a linked map stays in step (Halo 1 Unlimited); the pair check
     notes them.
+From 1.252:
+  - showcase.txt gets "# h1u level_triangles <n>": the most level
+    triangles one view draws (counted as the engine does, through the
+    portals, subcluster by subcluster), from wherever players' eyes can
+    be, the console's 16:9 view looking level, up and steeply down. Retail
+    Halo draws at most 16,384 and leaves the rest of the level out; Halo 1
+    Unlimited makes room for 32,768 when it loads a map whose line says it
+    needs it. The log says which view is busiest.

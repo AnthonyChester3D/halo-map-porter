@@ -120,6 +120,27 @@ bool estimate(const std::filesystem::path &bsp, Arrangement which, const std::ve
 // (`chunk`: each cluster's pieces (its subclusters, which the engine checks against the view one by one) of up to that
 // many triangles; 0: with `Own`, the tag's own subclusters.)
 
+// The view's shape: the tangents of half its width and height (Halo's 70 degrees across at 4:3 by default), and the
+// pitches it looks at from each spot (level alone by default).
+struct ViewShape {
+    double tan_x = 0.7002075382097097, tan_y = 0.5251556536572823;
+    std::vector<double> pitches;
+};
+// Halo 1 Unlimited's console view: 16:9, as tall as Halo's 4:3 one and wider (70 degrees across at 4:3), looking
+// down steeply to a little up (a player on a tower looking down draws most: Cursed Halo's Prison, Dec 2026).
+inline ViewShape console_view() {
+    ViewShape v;
+    v.tan_x = v.tan_y * 16 / 9;
+    v.pitches = {-60, -40, -20, 0, 20};
+    return v;
+}
+// The most level triangles one view draws (the engine's count: every triangle of every subcluster it draws, through
+// the portals from the camera's cluster), from `count` views where players' eyes can be (as estimate() samples them),
+// each looked at with `shape`; where and which way it looks (degrees: yaw 0 = +x, counterclockwise; pitch up). -1
+// when the level has no floors.
+int busiest_view(const std::filesystem::path &bsp, const PlayArea &area, int count, const ViewShape &shape, V3 *eye = nullptr,
+                 double *yaw = nullptr, double *pitch = nullptr);
+
 // A spot on open, level ground near `near` (within `search` units across), with room `radius` units around it and
 // 2.5 up (a vehicle made there fits): the nearest one found, standing on the ground. False if none.
 bool ground_spot(const std::filesystem::path &bsp, const V3 &near, double radius, double search, V3 &spot);
