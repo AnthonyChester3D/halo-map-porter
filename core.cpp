@@ -23359,7 +23359,10 @@ bool write_extras(const Config &cfg_in, const fs::path &input, Game in_game, con
     }
     if (r.bot_file.empty()) {
         said.push_back("no bot file (" + (r.bot_note.empty() ? std::string("bots play multiplayer maps only") : r.bot_note) + ")");
-    } else if (std::string had = read(bf); !had.empty() && had.find("made by Halo Map Porter") == std::string::npos) {
+    } else if (std::string had = read(bf); !had.empty() && had.find("made by Halo Map Porter") == std::string::npos &&
+                                           had.find("\ntrained ") == std::string::npos && had.compare(0, 8, "trained ") != 0) {
+        // (one the trainer wrote, even with Halo Map Porter's lines lost: the trainer before Dec 2026's fix dropped them
+        // on a second run; keep_training puts them back above its training)
         said.push_back("kept the folder's own bots.txt");
     } else if (std::string kept_note, text = botnodes::keep_training(had, r.bot_file, &kept_note);
                std::ofstream(bf, std::ios::binary | std::ios::trunc) << text) {

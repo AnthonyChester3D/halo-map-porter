@@ -3539,3 +3539,9 @@ From 1.249:
     knocked off), which only training finds. Jumps across a gap or down
     aren't marked (bots make about half of them). A trained map keeps
     what its training found instead.
+From 1.250:
+  - "Showcase & bots only" treats a bots.txt with a "trained" line as the
+    porter's even when its header lines are gone (the bot trainer before
+    its Dec 2026 fix dropped them on a second run: Cliffhanger Final,
+    Ancient Sanctuary): the porter's header goes back on top and the
+    training is kept, as converting the map again already did.
