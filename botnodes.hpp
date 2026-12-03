@@ -116,13 +116,23 @@ std::vector<std::pair<int, int>> stacked_hops(const Result &r);
 // folder; 64 KB at most): node lines for the waypoints `added` and `mine` (on the ground), each ladder's two nodes,
 // then its "ladder" line and, coming down, its "link top foot c" line. Numbers with 2 decimals, the same in each.
 // At most 16 ladders (the game's limit). `note` gets what was left out, if anything.
+// `unusable`: links the game will make that its own search can't walk (each one way: from, to), written as
+// "link from to b" so the bots start out knowing them unusable, as a trained map's do (unusable_links).
 std::string bot_file(const std::string &map, const std::vector<V3> &added, const std::vector<V3> &mine,
-                     const std::vector<Ladder> &ladders, std::string *note = nullptr);
+                     const std::vector<Ladder> &ladders, std::string *note = nullptr,
+                     const std::vector<std::pair<V3, V3>> &unusable = {});
+
+// The links in `r` (the game's, with the waypoints added) that the game's search can't finish, one way each (from,
+// to), teleporters left out, nor ones across a gap or down where no walk joins the ends (bots jump or drop about half
+// of those). Against five trained maps (Dec 2026), the bot trainer had 9 in 10 of these unusable; they're a third of
+// all it finds, the rest bots failing on the way (stuck on scenery, knocked off), which only training finds.
+std::vector<std::pair<V3, V3>> unusable_links(const Result &r);
 
 // A map's new bot file with what Halo 1 Unlimited's bot trainer learned kept: when the file already beside the map
 // (`had`) has a "trained" line, the new file's comments, then the old file's training (its comments about it, its
 // trained line, its nodes in their order and its "l" links, which number them), then the new file's nodes that aren't
-// already there (within a quarter unit) and its ladder and link lines that aren't. Otherwise the new file as it is.
+// already there (within a quarter unit) and its ladder and link lines that aren't (but not its guessed unusable
+// links, "link ... b": training's own stand). Otherwise the new file as it is.
 // `note` says what was kept.
 std::string keep_training(const std::string &had, const std::string &fresh, std::string *note = nullptr);
 

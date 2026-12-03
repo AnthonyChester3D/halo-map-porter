@@ -1323,9 +1323,10 @@ Result plan(const fs::path &bsp, const std::vector<V3> &points, int teleporters,
     for (auto &h : hops)
         if (!h.ok) {
             res.failing_after++;
+            // (whether a walk joins its ends: every failing one's, for the bot file's unusable links)
+            if (!h.joined) h.joined = !way(L, w[(size_t)h.a].at, w[(size_t)h.a].surface, w[(size_t)h.b].at, w[(size_t)h.b].surface, o.radius).empty();
             if (around(hops, h.a, h.b)) { h.around = true; continue; }
             res.stuck_after++;
-            if (!h.joined) h.joined = !way(L, w[(size_t)h.a].at, w[(size_t)h.a].surface, w[(size_t)h.b].at, w[(size_t)h.b].surface, o.radius).empty();
             if (!h.joined) res.unjoined++;
         }
     res.hops = hops;
@@ -1435,8 +1436,20 @@ std::vector<std::pair<int, int>> stacked_hops(const Result &r) {
     return out;
 }
 
+std::vector<std::pair<V3, V3>> unusable_links(const Result &r) {
+    std::vector<std::pair<V3, V3>> out;
+    for (auto &h : r.hops) {
+        if (h.ok || h.a < 0 || h.b < 0 || h.a >= (int)r.waypoints.size() || h.b >= (int)r.waypoints.size()) continue;
+        const V3 &a = r.waypoints[(size_t)h.a], &b = r.waypoints[(size_t)h.b];
+        // (where no walk joins the ends, only a way up: across a gap or down, bots jump or drop it about half the time)
+        if (!h.joined && b[2] - a[2] <= 0.2) continue;
+        out.push_back({a, b});
+    }
+    return out;
+}
+
 std::string bot_file(const std::string &map, const std::vector<V3> &added, const std::vector<V3> &mine,
-                     const std::vector<Ladder> &ladders, std::string *note) {
+                     const std::vector<Ladder> &ladders, std::string *note, const std::vector<std::pair<V3, V3>> &unusable) {
     auto f2 = [](double v) {
         char b[32];
         snprintf(b, sizeof b, "%.2f", std::fabs(v) < 0.005 ? 0.0 : v);
@@ -1459,9 +1472,21 @@ std::string bot_file(const std::string &map, const std::vector<V3> &added, const
         s += "ladder " + p3(L.foot) + " " + p3(L.top) + " " + f2(L.dx) + " " + f2(L.dy) + "\n";
         if (L.down) s += "link " + p3(L.top) + " " + p3(L.foot) + " c\n";
     }
+    size_t marked = 0;
+    if (!unusable.empty()) {
+        s += "\n# Links the game's search can't walk: the bots know them unusable from the start (training would find them)\n";
+        for (auto &u : unusable) {
+            std::string l = "link " + p3(u.first) + " " + p3(u.second) + " b\n";
+            if (s.size() + l.size() > 60000) break;   // (room under the game's 64 KB for training to add to)
+            s += l;
+            marked++;
+        }
+    }
     if (note) {
         note->clear();
         if (ladders.size() > 16) *note = std::to_string(ladders.size() - 16) + " ladders past the game's 16 left out";
+        if (marked < unusable.size())
+            *note += std::string(note->empty() ? "" : "; ") + std::to_string(unusable.size() - marked) + " unusable links past the room left out";
         if (s.size() > 65536) *note += std::string(note->empty() ? "" : "; ") + "the file is over the game's 64 KB";
     }
     return s;
@@ -1530,8 +1555,9 @@ std::string keep_training(const std::string &had, const std::string &fresh, std:
             kept.insert(l);
             links += starts(l, "l ");
         }
-    for (auto &l : now)
-        if ((starts(l, "ladder ") || starts(l, "link ")) && !kept.count(l)) s += l + "\n";
+    for (auto &l : now)   // (but not the unusable links the porter guesses: what training found stands)
+        if ((starts(l, "ladder ") || starts(l, "link ")) && !kept.count(l) && !(l.size() > 2 && l.compare(l.size() - 2, 2, " b") == 0))
+            s += l + "\n";
     if (note) {
         long secs = 0, games = 0;
         sscanf(trained.c_str() + 8, "%ld %ld", &secs, &games);

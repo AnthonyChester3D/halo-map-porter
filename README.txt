@@ -3529,3 +3529,13 @@ From 1.248:
     file's training (its trained line, its nodes in their order, its
     links) and the new waypoints that aren't already there. So does
     "Showcase & bots only". The log says how much was kept.
+From 1.249:
+  - The bot file (bots.txt) marks the links the game's own path search
+    can't walk as unusable ("link ... b"), so the bots start out knowing
+    them, as a trained map's do. Measured against five maps' training
+    (Anxiety, Camtrackarena, Chiller, Cliffhanger, Corrupted): the trainer
+    had about 5 in 6 of these unusable too, and they're about a third of
+    all it finds; the rest are bots failing on the way (stuck on scenery,
+    knocked off), which only training finds. Jumps across a gap or down
+    aren't marked (bots make about half of them). A trained map keeps
+    what its training found instead.

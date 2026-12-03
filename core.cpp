@@ -19584,9 +19584,11 @@ void bot_route_points(Job &job, const fs::path &xsrc) {
         std::string name = fs::path(from_u8(job.scenario)).filename().u8string(), why;
         std::vector<botnodes::V3> placed = at_vehicles;   // (the vehicles' and yours: placed, not planned)
         placed.insert(placed.end(), mine.begin(), mine.end());
-        job.bot_file = botnodes::bot_file(name, br.added, placed, ladders, &why);
+        const auto unusable = botnodes::unusable_links(br);
+        job.bot_file = botnodes::bot_file(name, br.added, placed, ladders, &why, unusable);
         job.bot_note = std::to_string(br.added.size()) + " waypoints added to the map's " + std::to_string(br.given) + ", " +
-                       std::to_string(std::min<size_t>(ladders.size(), 16)) + " ladders";
+                       std::to_string(std::min<size_t>(ladders.size(), 16)) + " ladders, " + std::to_string(unusable.size()) +
+                       " links marked unusable";
         added = (int)br.added.size();
         if (!why.empty()) job.log("  [bots] the bot file: " + why);
         nodes.clear();
