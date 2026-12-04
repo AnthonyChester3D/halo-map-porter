@@ -3580,3 +3580,9 @@ From 1.254:
     in a view past its raised 32,768: the triangles facing the camera and
     those facing away whose shader isn't an opaque environment shader
     (it always draws those). Only more than 32,768 kept loses anything.
+From 1.255:
+  - The batch window's working set is the H1U Map Releases sheet's Picks,
+    read from map_tracker\picks.json beside Halo Map Porter (the sheet runs
+    on this PC now and rewrites it at every call), when the window opens
+    and at "Load Picks" (the button was "Refresh set"). Only read. Without
+    that file, working_set.txt as before.

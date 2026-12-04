@@ -761,7 +761,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(item(IDC_SHOW), CB_SETCURSEL, (WPARAM)St->show, 0);
             fill(false);
             update_buttons();
-            std::wstring said = St->working.empty() ? L"The working set is empty (Pick maps on the release page)."
+            std::wstring said = St->working.empty() ? L"The working set is empty (Pick maps on the release sheet)."
                                                     : L"Working set: " + std::to_wstring(maps) + (maps == 1 ? L" map, " : L" maps, ") +
                                                           std::to_wstring(packs) + (packs == 1 ? L" pack" : L" packs") + L"; " +
                                                           std::to_wstring(listed) + L" in the list.";
@@ -776,7 +776,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             std::vector<std::wstring> pk;
             for (size_t i = 0; i < St->items.size(); i++)
                 if (in_working(i)) { its.push_back(St->items[i]); pk.push_back(St->packs[i]); }
-            std::wstring said = its.empty() ? L"Nothing to stage: no map in the list is in the working set (Pick maps on the release page)."
+            std::wstring said = its.empty() ? L"Nothing to stage: no map in the list is in the working set (Pick maps on the release sheet)."
                                             : St->hooks.stage(h, its, pk);
             SetWindowTextW(item(IDC_STATUS), said.c_str());
             return 0;
@@ -1033,7 +1033,7 @@ void create_controls() {
     add(L"EDIT", St->hooks.xbox.c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 844, 518, 120, 24, IDC_PACK_XBOX);
     add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 560, 118, 20, IDC_STATUS);
     // (the working set read again: what the release page's Picks wrote)
-    add(L"BUTTON", L"Refresh set", WS_TABSTOP, 140, 554, 106, 30, IDC_REFRESH_SET);
+    add(L"BUTTON", L"Load Picks", WS_TABSTOP, 140, 554, 106, 30, IDC_REFRESH_SET);
     // (the working set copied into one folder laid out as the Xbox's maps folder)
     add(L"BUTTON", L"Stage for the Xbox...", WS_TABSTOP, 252, 554, 150, 30, IDC_STAGE);
     // (each map at once is an Invader build of its own: about one per two processor cores)

@@ -119,7 +119,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.254"
+#define HMP_VERSION L"1.255"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3154,10 +3154,64 @@ static void clear_previous_output(const PackLayout &l, const fs::path &in, const
             ", now that it's in " + N(now.parent_path().wstring()));
 }
 
-// The working set: the maps picked on the release page ("Pick"), one map name a line ("cliffhanger"), and packs as
-// "pack:<name>" lines, in working_set.txt beside the app's other files (Claude writes it from the page). Lower case.
+// The H1U Map Releases sheet's Picks (Dec 2026: it runs on this PC, map_tracker\tracker.py, and rewrites
+// map_tracker\picks.json every time a call changes): {"maps": [".map base names"], "packs": [pack folder names]}, in
+// map_tracker beside this program (H:\HaloMapPorter is the same folder) or H:\HaloMapPorter\map_tracker. Only read.
+// The strings of each array named, as JSON writes them; false when there's no such file.
+static bool read_picks(std::set<std::wstring> &w) {
+    std::vector<fs::path> where;
+    wchar_t exe[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) where.push_back(fs::path(exe).parent_path() / L"map_tracker" / L"picks.json");
+    where.push_back(L"H:\\HaloMapPorter\\map_tracker\\picks.json");
+    std::string t;
+    for (auto &p : where) {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) continue;
+        t.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        break;
+    }
+    if (t.empty()) return false;
+    auto strings_of = [&](const char *key, const std::wstring &prefix) {
+        size_t k = t.find(std::string("\"") + key + "\"");
+        if (k == std::string::npos) return;
+        size_t i = t.find('[', k), end = i == std::string::npos ? i : t.find(']', i);
+        if (i == std::string::npos || end == std::string::npos) return;
+        while ((i = t.find('"', i + 1)) != std::string::npos && i < end) {
+            std::string v;
+            size_t j = i + 1;
+            for (; j < t.size() && t[j] != '"'; j++) {
+                if (t[j] == '\\' && j + 1 < t.size()) {
+                    char c = t[++j];
+                    if (c == 'u' && j + 4 < t.size()) {   // (\uXXXX: as UTF-8)
+                        unsigned u = (unsigned)strtoul(t.substr(j + 1, 4).c_str(), nullptr, 16);
+                        j += 4;
+                        if (u < 0x80) v += (char)u;
+                        else if (u < 0x800) { v += (char)(0xC0 | (u >> 6)); v += (char)(0x80 | (u & 0x3F)); }
+                        else { v += (char)(0xE0 | (u >> 12)); v += (char)(0x80 | ((u >> 6) & 0x3F)); v += (char)(0x80 | (u & 0x3F)); }
+                    } else {
+                        v += c == 'n' ? '\n' : c == 't' ? '\t' : c;
+                    }
+                } else {
+                    v += t[j];
+                }
+            }
+            if (!v.empty()) w.insert(prefix + lower(W(v)));
+            i = j;
+            end = t.find(']', i);   // (a ']' inside a name moved the end on)
+            if (end == std::string::npos) break;
+        }
+    };
+    strings_of("maps", L"");
+    strings_of("packs", L"pack:");
+    return true;
+}
+
+// The working set: the release sheet's Picks (read_picks), or else working_set.txt beside the app's other files (one
+// map name a line, "cliffhanger", and packs as "pack:<name>" lines: what the sheet wrote when it ran on claude.ai, through
+// the hmp helper). Lower case. Read when the batch window opens and at its "refresh" (the working set again).
 static std::set<std::wstring> read_working_set() {
     std::set<std::wstring> w;
+    if (read_picks(w)) return w;
     std::ifstream f(appdata_dir(CSIDL_LOCAL_APPDATA) / L"working_set.txt", std::ios::binary);
     for (std::string l; std::getline(f, l);) {
         while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
