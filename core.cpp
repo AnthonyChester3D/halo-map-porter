@@ -20551,8 +20551,10 @@ void fix_kept_weapons(Job &job, const fs::path &xsrc) {
     // 2b. Where shots and flames come from. The Xbox tagset's flamethrower was cut before release: its
     // trigger fires along the third-person gun's own axis instead of where the player aims, and its
     // third-person flames, particle stream and fire sound hang off a marker ("primary trigger fp") that
-    // floats beside the gun. On PC the shots are aimed and start at the nozzle. So for a kept Xbox weapon,
-    // take the map's (PC) trigger aiming flags, and put any "<marker> fp" the PC model doesn't have onto
+    // floats beside the gun. On PC the shots are aimed and start at the nozzle, and each flame is client side only
+    // (the Xbox's trigger lacks that flag: every flame, 15 a second, a networked projectile, which crashes network
+    // games). So for a kept Xbox weapon,
+    // take the map's (PC) trigger flags, and put any "<marker> fp" the PC model doesn't have onto
     // "<marker>". The Xbox model, animations and the functions behind its built-in ammo display stay.
     for (auto &w : kept) {
         fs::path wown = job.owner(w);
@@ -20570,12 +20572,13 @@ void fix_kept_weapons(Job &job, const fs::path &xsrc) {
         int nt = std::min(cnt(wown, w, "triggers"), cnt(xsrc, w, "triggers"));
         bool aim = false;
         for (int i = 0; i < nt; i++)
-            for (auto f : {"projectiles_use_weapon_origin", "projectile_vector_cannot_be_adjusted"}) {
+            for (auto f : {"projectiles_use_weapon_origin", "projectile_vector_cannot_be_adjusted", "projectile_is_client_side_only"}) {
                 std::string k = "triggers[" + std::to_string(i) + "].flags." + f;
                 std::string pv = get(xsrc, w, k), xv = get(job.owner(w), w, k);
                 if ((pv == "0" || pv == "1") && pv != xv && job.edit(w, k, pv)) aim = true;
             }
-        if (aim) what.push_back("shots now start at the nozzle and go where you aim (PC trigger settings)");
+        if (aim) what.push_back("shots now start at the nozzle and go where you aim, and each flame is client side only, not a "
+                                "networked projectile (PC trigger settings; the Xbox's networks every flame and crashes network games)");
 
         // Markers: Xbox models list them per permutation, HEK-style tags in one top-level block.
         fs::path mown = job.owner(model);
