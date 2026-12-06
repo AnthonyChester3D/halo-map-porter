@@ -22,10 +22,11 @@ enum { IDC_INTRO = 400, IDC_STATS = 499, IDC_LIST, IDC_FIND, IDC_ADD, IDC_REMOVE
        IDC_PACK_CE, IDC_PACK_XBOX, IDC_WORKSHOP, IDC_PACK_MCC, IDC_SHOW_LBL, IDC_SHOW, IDC_SHOWN, IDC_EXTRAS, IDC_STAGE, IDC_REFRESH_SET };
 // What the list shows ("Show:"), by each map's last run, game and kind
 enum Show { SHOW_ALL, SHOW_TICKED, SHOW_UNTICKED, SHOW_DONE, SHOW_LINKED, SHOW_NOT_LINKED, SHOW_FAILED, SHOW_HEAVY, SHOW_FIXABLE,
-            SHOW_NOT_RUN, SHOW_MCC, SHOW_CE, SHOW_MP, SHOW_CAMPAIGN, SHOW_WORKING, SHOW_COUNT };
+            SHOW_NOT_RUN, SHOW_MCC, SHOW_CE, SHOW_MP, SHOW_CAMPAIGN, SHOW_WORKING, SHOW_UPDATED, SHOW_COUNT };
 const wchar_t *kShow[SHOW_COUNT] = {L"All maps", L"Ticked", L"Not ticked", L"Done (all)", L"Done, linked", L"Done, not linked",
                                     L"Failed (all)", L"Failed: too heavy for the Xbox", L"Failed: everything else",
-                                    L"Not run yet (or stopped)", L"MCC maps", L"Custom Edition maps", L"Multiplayer", L"Campaign", L"Working set (picked)"};
+                                    L"Not run yet (or stopped)", L"MCC maps", L"Custom Edition maps", L"Multiplayer", L"Campaign", L"Working set (picked)",
+                                    L"Map updated since converted"};
 const int kCols = 9;
 struct Progress { std::wstring status, size, out; };
 const UINT WM_B_PROGRESS = WM_APP + 60, WM_B_DONE = WM_APP + 61;
@@ -42,6 +43,7 @@ struct State {
     bool sort_up = true;
     std::vector<std::wstring> packs;   // (each item's pack, as the hook says: refreshed by fill)
     std::vector<std::wstring> games, kinds;   // (each item's game and kind, read once a map)
+    std::vector<char> updated;   // (each item's map updated since its last run: refreshed by fill)
     std::map<std::wstring, std::pair<std::wstring, std::wstring>> known;   // (by map: its game and kind)
     int show = SHOW_ALL;
     std::set<std::wstring> working;   // (the working set: maps' names and "pack:" packs, lower case)
@@ -141,7 +143,11 @@ void load() {
                 if (e != std::string::npos) {   // (then its pack, then when it was added)
                     size_t g = l.find('\t', e + 1);
                     it.pack = W(l.substr(e + 1, g == std::string::npos ? std::string::npos : g - e - 1));
-                    if (g != std::string::npos) it.added = atoll(l.c_str() + g + 1);
+                    if (g != std::string::npos) {   // (then when it was added, then the map as it was converted)
+                        it.added = atoll(l.c_str() + g + 1);
+                        size_t h = l.find('\t', g + 1), k = h == std::string::npos ? h : l.find('\t', h + 1);
+                        if (k != std::string::npos) { it.src_size = atoll(l.c_str() + h + 1); it.src_time = atoll(l.c_str() + k + 1); }
+                    }
                 }
             }
         }
@@ -157,8 +163,10 @@ void save() {
         for (auto &ch : st)
             if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
         f << (it.on ? "1" : "0") << '\t' << N(it.in) << '\t' << N(it.out) << '\t' << st << '\t' << N(it.size);
-        if (!it.pack.empty() || it.added) f << '\t' << N(it.pack);
-        if (it.added) f << '\t' << it.added;
+        const bool stamp = it.src_size || it.src_time;
+        if (!it.pack.empty() || it.added || stamp) f << '\t' << N(it.pack);
+        if (it.added || stamp) f << '\t' << it.added;
+        if (stamp) f << '\t' << it.src_size << '\t' << it.src_time;
         f << '\n';
     }
 }
@@ -179,6 +187,27 @@ Outcome outcome(const std::wstring &status) {
         return FIXABLE;
     }
     return NOT_RUN;   // (never run, or waiting / converting when a run stopped)
+}
+// A file's size and modified time (a Windows file time); false when it isn't there.
+bool file_stamp(const fs::path &p, long long &size, long long &time) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    size = ((long long)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+    time = ((long long)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+// The map an item converts updated since its last run (Steam updates MCC maps and Workshop items in place): against
+// what it was when that run finished; with nothing noted (a run from before this was kept), modified after its Xbox map
+// was made. Never run: nothing to be out of date.
+bool map_updated(const Item &it) {
+    const Outcome o = outcome(it.status);
+    if (o == NOT_RUN || o == SKIPPED) return false;
+    long long size = 0, time = 0;
+    if (!file_stamp(it.in, size, time)) return false;
+    if (it.src_size || it.src_time) return size != it.src_size || time != it.src_time;
+    long long osize = 0, otime = 0;
+    if (!file_stamp(it.out, osize, otime)) return false;
+    return time > otime + 10000000LL * 60;   // (a minute's grace)
 }
 std::wstring low(std::wstring s) {
     for (auto &c : s) c = (wchar_t)towlower(c);
@@ -210,6 +239,7 @@ bool shown(size_t i) {
     case SHOW_MP: return St->kinds[i] == L"Multiplayer";
     case SHOW_CAMPAIGN: return St->kinds[i] == L"Campaign";
     case SHOW_WORKING: return in_working(i);
+    case SHOW_UPDATED: return i < St->updated.size() && St->updated[i];
     default: return true;
     }
 }
@@ -253,6 +283,8 @@ void fill(bool keep_place = true) {
     St->packs = St->hooks.packs ? St->hooks.packs(St->items) : std::vector<std::wstring>();
     St->packs.resize(St->items.size());
     read_kinds();
+    St->updated.assign(St->items.size(), 0);
+    for (size_t i = 0; i < St->items.size(); i++) St->updated[i] = map_updated(St->items[i]);
     St->rows.clear();
     St->row_of.assign(St->items.size(), -1);
     // (a pack's size beside its name, so the column says how many belong together)
@@ -274,7 +306,8 @@ void fill(bool keep_place = true) {
         ListView_SetItemText(St->list, row, 1, (LPWSTR)game.c_str());
         ListView_SetItemText(St->list, row, 2, (LPWSTR)it.out.c_str());
         ListView_SetItemText(St->list, row, 3, (LPWSTR)it.size.c_str());
-        ListView_SetItemText(St->list, row, 4, (LPWSTR)it.status.c_str());
+        std::wstring status = St->updated[i] ? L"Map updated since. " + it.status : it.status;
+        ListView_SetItemText(St->list, row, 4, (LPWSTR)status.c_str());
         std::wstring card = St->hooks.card_of ? St->hooks.card_of(it) : L"";
         ListView_SetItemText(St->list, row, 5, (LPWSTR)card.c_str());
         std::wstring pack = St->packs[i].empty() ? L"" : St->packs[i] + L" (" + std::to_wstring(pack_n[lower(St->packs[i])]) + L")";
@@ -562,6 +595,12 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int i = (int)wp;
         if (St && i >= 0 && i < (int)St->items.size()) {
             St->items[(size_t)i].status = *s;
+            {   // (a run finished: the map as it converted, to see it updated later)
+                const Outcome o = outcome(*s);
+                Item &f = St->items[(size_t)i];
+                if (o != NOT_RUN && o != SKIPPED && !file_stamp(f.in, f.src_size, f.src_time)) f.src_size = f.src_time = 0;
+                if (i < (int)St->updated.size()) St->updated[(size_t)i] = 0;
+            }
             if (m->size != L"\x01") St->items[(size_t)i].size = m->size;
             if (m->out != L"\x01") St->items[(size_t)i].out = m->out;
             save();
@@ -1116,6 +1155,12 @@ void open(HWND owner, const fs::path &list_file, Hooks hooks) {
     update_buttons();
     if (merged) SetWindowTextW(item(IDC_STATUS), (std::to_wstring(merged) + L" duplicate entr" + (merged == 1 ? L"y" : L"ies") + L" of the same map merged (each kept where its last conversion went)").c_str());
     if (st.items.empty()) SetWindowTextW(item(IDC_STATUS), L"Empty: \"Find my earlier conversions\" lists the maps you've converted.");
+    else if (!merged) {
+        size_t n = 0;
+        for (char u : st.updated) n += u ? 1 : 0;
+        if (n) SetWindowTextW(item(IDC_STATUS), (std::to_wstring(n) + (n == 1 ? L" map was" : L" maps were") +
+                                                  L" updated since converted (Show: Map updated since converted)").c_str());
+    }
     g_target = st.wnd;
     EnableWindow(owner, FALSE);
     ShowWindow(st.wnd, SW_SHOW);
