@@ -51,6 +51,16 @@ struct Result {
 Result make(const fs::path &folder, const std::string &pack_name, const std::vector<fs::path> &maps, const fs::path &stock_maps,
             const fs::path &stock_folder, const fs::path &cache, const std::function<void(const std::string &)> &log);
 
+// Maps of a pack converted again (or added to it), each drawing on the pack's file as it is: its textures and sounds
+// the file has (by its list) drawn from there, stock.shared's from there, the rest kept in the map; the pack's file and
+// its other maps aren't touched, so an Xbox with the pack only needs these maps again. (A map not in the file's list
+// can't be shrunk into it by the installer's Shrink maps; storing the pack's shared file again puts it in.) `paths`:
+// finished Xbox maps not drawing on shared files yet.
+Result update(const fs::path &pack_file, const std::vector<fs::path> &paths, const fs::path &stock_maps, const fs::path &stock_folder,
+              const fs::path &cache, const std::function<void(const std::string &)> &log);
+// The pack's file every map in `folder`'s map folders but `except` draws on, when they all draw on one that's there ("" not).
+fs::path pack_in_use(const fs::path &folder, const std::vector<fs::path> &except);
+
 // The 13 stock multiplayer maps then the 10 campaign levels in `folder` (empty if any is missing).
 std::vector<fs::path> stock_maps_in(const fs::path &folder);
 }   // namespace sharedfile

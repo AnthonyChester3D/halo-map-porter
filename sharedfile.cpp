@@ -1188,6 +1188,37 @@ std::vector<fs::path> stock_maps_in(const fs::path &folder) {
     return out;
 }
 
+// stock.shared laid out (kept in `cache` once, as the installer's): false (and a line in the log) when it can't be used.
+bool load_stock(const fs::path &stock_maps, const fs::path &cache, StockLayout &stock, const std::function<void(const std::string &)> &log) {
+    if (stock_maps.empty()) return false;
+    std::error_code ec;
+    if (fs::exists(cache / "stock.shared.blocks", ec)) log("Reading stock.shared laid out before...");
+    if (read_cached_stock(cache, stock)) return true;
+    const std::vector<fs::path> stock_paths = stock_maps_in(stock_maps);
+    std::string why;
+    if (stock_paths.empty()) {
+        log("  stock.shared isn't used: the Xbox maps folder needs the 13 stock multiplayer maps and the 10 campaign levels.");
+        stock = StockLayout();
+        return false;
+    }
+    log("Laying out stock.shared from the Xbox's 13 multiplayer maps and 10 campaign levels (once: it's kept)...");
+    if (!lay_out_stock(stock_paths, stock, why)) {
+        log("  stock.shared isn't used: " + why);
+        stock = StockLayout();
+        return false;
+    }
+    if (stock.file.sum != kStockSum || stock.file.length != kStockLength) {
+        char t[256];
+        snprintf(t, sizeof t, "  stock.shared isn't used: from these maps it comes out %08x (%u bytes), not the installer's %08x (%u bytes): "
+                 "the Xbox maps folder's maps aren't the retail ones.", stock.file.sum, stock.file.length, kStockSum, kStockLength);
+        log(t);
+        stock = StockLayout();
+        return false;
+    }
+    write_cached_stock(cache, stock);
+    return true;
+}
+
 Result make(const fs::path &folder, const std::string &base_name, const std::vector<fs::path> &paths, const fs::path &stock_maps,
             const fs::path &stock_folder, const fs::path &cache, const std::function<void(const std::string &)> &log) {
     Result r;
@@ -1201,32 +1232,7 @@ Result make(const fs::path &folder, const std::string &base_name, const std::vec
         if (base.empty()) base = "pack";
         // ---- stock.shared, laid out first (maps built against the one before draw on its blocks where they still are)
         StockLayout stock;
-        bool use_stock = false;
-        if (!stock_maps.empty()) {
-            std::error_code ec;
-            if (fs::exists(cache / "stock.shared.blocks", ec)) log("Reading stock.shared laid out before...");
-            if (read_cached_stock(cache, stock)) use_stock = true;
-            else {
-                const std::vector<fs::path> stock_paths = stock_maps_in(stock_maps);
-                std::string why;
-                if (stock_paths.empty())
-                    log("  stock.shared isn't used: the Xbox maps folder needs the 13 stock multiplayer maps and the 10 campaign levels.");
-                else {
-                    log("Laying out stock.shared from the Xbox's 13 multiplayer maps and 10 campaign levels (once: it's kept)...");
-                    if (!lay_out_stock(stock_paths, stock, why)) log("  stock.shared isn't used: " + why);
-                    else if (stock.file.sum != kStockSum || stock.file.length != kStockLength) {
-                        char t[256];
-                        snprintf(t, sizeof t, "  stock.shared isn't used: from these maps it comes out %08x (%u bytes), not the installer's %08x (%u bytes): "
-                                 "the Xbox maps folder's maps aren't the retail ones.", stock.file.sum, stock.file.length, kStockSum, kStockLength);
-                        log(t);
-                    } else {
-                        use_stock = true;
-                        write_cached_stock(cache, stock);
-                    }
-                }
-            }
-            if (!use_stock) stock = StockLayout();
-        }
+        const bool use_stock = load_stock(stock_maps, cache, stock, log);
         // ---- a map's new copy an earlier run wrote but couldn't put in place (Windows held the map open), <map>.new:
         // put in place now when it's the newer one and the shared files it draws on are still there; else taken away
         // (only the maps themselves belong in the folder: a map library zips it as it is)
@@ -1818,5 +1824,146 @@ Result make(const fs::path &folder, const std::string &base_name, const std::vec
         r.error = std::string("Making the shared files failed: ") + e.what() + " (not enough memory?). Nothing was written.";
     }
     return r;
+}
+
+// One map of a pack converted again, drawing on the pack's file as it is (see sharedfile.hpp).
+Result update(const fs::path &pack_file, const std::vector<fs::path> &paths, const fs::path &stock_maps, const fs::path &stock_folder,
+              const fs::path &cache, const std::function<void(const std::string &)> &log) {
+    Result r;
+    try {
+        const fs::path folder = pack_file.parent_path(), stock_dir = stock_folder.empty() ? folder : stock_folder;
+        const std::string name = pack_file.stem().u8string();
+        // ---- the pack's file as it is, and its blocks by its list (each one's bytes at its place in the file)
+        Source pack;
+        {
+            std::string disk, why;
+            bool c;
+            if (!read_file(pack_file, disk) || !unpack(disk, pack.data, c, why)) { r.error = "Couldn't read " + pack_file.u8string() + ": " + why; return r; }
+            pack.disk = disk.size();
+            pack.sum = get32(pack.data, 0x64);
+            pack.length = get32(pack.data, 8);
+        }
+        const uint32_t list = get32(pack.data, 0x18);
+        if (!list || pack.data.compare(kHeader, 4, "OXPL") != 0) { r.error = name + ".shared has no list of its blocks (made by an earlier version): store the pack's shared file again instead."; return r; }
+        const uint32_t nmaps = get32(pack.data, kHeader + 8), nblocks = get32(pack.data, kHeader + 12);
+        if (16 + 20ull * nmaps + 40ull * nblocks > list) { r.error = name + ".shared's list isn't whole."; return r; }
+        Table t;
+        for (uint32_t k = 0; k < nblocks; k++) {
+            const size_t e = kHeader + 16 + 20ull * nmaps + 40ull * k;
+            const uint32_t at = get32(pack.data, e + 32), size = get32(pack.data, e + 36);
+            if ((uint64_t)at + size > pack.data.size()) { r.error = name + ".shared's list names a block past its end."; return r; }
+            const int i = t.add_new(pack.data.data() + at, size, at % kUnit);
+            t.e[(size_t)i].at = at;
+        }
+        StockLayout stock;
+        const bool use_stock = load_stock(stock_maps, cache, stock, log);
+        // ---- each map: its blocks in stock.shared or the pack's file drawn from there, the rest its own
+        std::string rep;
+        uint64_t before = 0, after = 0;
+        bool stock_used = false;
+        for (auto &path : paths) {
+            Map m;
+            m.path = path;
+            std::string disk, why;
+            if (!read_file(path, disk)) { r.left.push_back(shown(path) + ": it couldn't be read"); continue; }
+            m.disk_size = disk.size();
+            m.ident_size = (uint32_t)disk.size();
+            m.ident_sum = get32(disk, 0x64);
+            const size_t edge = std::min(kEdge, disk.size());
+            m.ident_head = crc32_of(disk.data(), edge);
+            m.ident_tail = crc32_of(disk.data() + disk.size() - edge, edge);
+            if (!unpack(disk, m.data, m.compressed, why)) { r.left.push_back(shown(path) + ": " + why); continue; }
+            std::string().swap(disk);
+            if (m.data.compare(kRef, 4, "drhs") == 0) { r.left.push_back(shown(path) + ": it draws on shared files already (convert it again first)"); continue; }
+            if (!parse(m.data, m.p, [](uint32_t, uint32_t) -> const char * { return nullptr; }, why, true)) { r.left.push_back(shown(path) + ": " + why); continue; }
+            Plan plan;
+            plan.go.assign(m.p.blocks.size(), 0);
+            plan.at.assign(m.p.blocks.size(), 0);
+            uint64_t own = 0;
+            for (size_t j = 0; j < m.p.blocks.size(); j++) {
+                const Block &b = m.p.blocks[j];
+                if (!b.bytes) continue;
+                const int st = use_stock ? stock.t.find(b.bytes, b.size, b.rem) : -1;
+                const int pk = st >= 0 ? -1 : t.find(b.bytes, b.size, b.rem);
+                if (st >= 0) { plan.go[j] = 2; plan.at[j] = stock.at[(size_t)st]; m.to_stock += b.size; }
+                else if (pk >= 0) { plan.go[j] = 1; plan.at[j] = t.e[(size_t)pk].at; m.to_pack += b.size; }
+                else own += b.size;
+            }
+            m.rewrite = true;
+            m.pack_ref = true;   // (it names the pack's file even drawing nothing from it: it's the pack's)
+            m.stock_ref = use_stock;
+            if (!relayout(m, plan, name, pack, stock.file)) { r.error = shown(path) + ": " + m.error + ". Nothing was written."; return r; }
+            m.file = pack_map(m.out, m.compressed);
+            if (!check(m, pack, stock.file)) { r.error = shown(path) + ": " + m.error + ". Nothing was written."; return r; }
+            stock_used = stock_used || use_stock;
+            // written beside it, then put in its place
+            fs::path tmp = path;
+            tmp += ".new";
+            if (!write_file(tmp, m.file)) { r.error = "Couldn't write " + tmp.u8string() + " (is the disk full?)."; return r; }
+            std::error_code ec;
+            for (int attempt = 0; attempt < 20; attempt++) {
+                ec.clear();
+                fs::rename(tmp, path, ec);
+                if (!ec) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+            if (ec) {
+                std::error_code e2;
+                fs::remove(tmp, e2);
+                r.left.push_back(shown(path) + ": couldn't be put in place (" + ec.message() + ")");
+                continue;
+            }
+            std::string lwhy;
+            h1ulink::refresh_xbox(path, lwhy);
+            if (!lwhy.empty()) log("Link file not updated for " + name_of(path) + ": " + lwhy);
+            before += m.disk_size;
+            after += m.file.size();
+            rep += shown(path) + ": " + mb(m.disk_size) + " -> " + mb(m.file.size()) + " (" + mb(m.out.size()) + " unpacked; " +
+                   mb(m.to_pack) + " of its textures and sounds from " + name + ".shared as it is" +
+                   (m.to_stock ? ", " + mb(m.to_stock) + " from stock.shared" : "") +
+                   (own ? "; " + mb(own) + " its own, not in " + name + ".shared" : "") + ")\n";
+        }
+        if (stock_used) {
+            const fs::path sp = stock_dir / "stock.shared";
+            std::error_code ec;
+            if (fs::file_size(sp, ec) != stock.file.data.size() || ec) write_file(sp, stock.file.data);
+        }
+        for (auto &l : r.left) rep += "Left as it is: " + l + "\n";
+        rep += "In all: " + mb(before) + " -> " + mb(after) + ". " + name + ".shared and the pack's other maps weren't changed, so an Xbox with "
+               "the pack only needs " + (paths.size() == 1 ? "this map" : "these maps") + " again. Every texture, sound, BSP and the tag data were read back through the files and match.\n";
+        r.report = rep;
+        r.pack_file = name + ".shared";
+        r.used_stock = stock_used;
+        r.ok = true;
+    } catch (const std::exception &e) {
+        r.error = std::string("Updating against the pack's shared file failed: ") + e.what() + " (not enough memory?). Nothing was written.";
+    }
+    return r;
+}
+
+// The pack's file the maps in `folder` (each in its own folder) other than `except` all draw on, if they draw on one
+// and it's there: its path.
+fs::path pack_in_use(const fs::path &folder, const std::vector<fs::path> &except) {
+    std::set<std::wstring> skip;
+    for (auto &e : except) skip.insert(fs::path(e).lexically_normal().wstring());
+    std::string name;
+    size_t others = 0;
+    std::error_code ec;
+    for (auto &d : fs::directory_iterator(folder, ec)) {
+        if (!d.is_directory(ec)) continue;
+        for (auto &f : fs::directory_iterator(d.path(), ec)) {
+            if (!f.is_regular_file(ec) || f.path().extension() != ".map" || skip.count(f.path().lexically_normal().wstring())) continue;
+            std::string head(kHeader, '\0');
+            std::ifstream in(f.path(), std::ios::binary);
+            if (!in || !in.read(&head[0], (std::streamsize)kHeader) || head.compare(kRef, 4, "drhs") != 0) return {};
+            const std::string n = cstr(head, kRef + 8, 32);
+            if (n.empty() || (!name.empty() && n != name)) return {};
+            name = n;
+            others++;
+        }
+    }
+    if (!others) return {};
+    const fs::path p = folder / (name + ".shared");
+    return fs::exists(p, ec) ? p : fs::path();
 }
 }   // namespace sharedfile

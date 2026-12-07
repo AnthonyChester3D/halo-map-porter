@@ -119,7 +119,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.257"
+#define HMP_VERSION L"1.258"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -2362,6 +2362,27 @@ static std::vector<fs::path> with_pack_folder(std::vector<fs::path> maps) {
     return maps;
 }
 static bool gr_bad_one(const std::string &list) { return list.find(", ") == std::string::npos; }
+static void finish_campaign(const Config &cfg, const std::wstring &name, const std::vector<fs::path> &maps, const Log &log);
+// A pack's maps converted now: when the pack's other maps (converted before) all draw on one shared file of the pack's
+// that's there, these draw on it as it is (sharedfile::update): the file and the other maps stay as they are, so an Xbox
+// with the pack needs only these again (one spawn point moved in one map shouldn't mean the whole pack again). Else, or
+// when that can't be done, what they all share is stored once again (finish_campaign, with the folder's other maps).
+static void finish_pack(const Config &cfg, const std::wstring &name, const std::vector<fs::path> &maps, const Log &log) {
+    if (maps.empty()) return;
+    const fs::path folder = maps.front().parent_path().parent_path();
+    const fs::path keep = sharedfile::pack_in_use(folder, maps);
+    if (!keep.empty()) {
+        log("");
+        log("==== " + N(name) + ": " + std::to_string(maps.size()) + (maps.size() == 1 ? " map" : " maps") + " drawing on the pack's shared file as it is, " +
+            N(keep.filename().wstring()) + " (its other maps aren't changed)");
+        const fs::path cache = cfg.cache_dir / "shared";
+        sharedfile::Result r = sharedfile::update(keep, maps, cfg.xbox_maps_dir, cache, cache, log);
+        if (r.ok && r.left.empty()) { log(r.report); return; }
+        log(r.ok ? r.report + "Some were left as they are: storing the pack's shared file again for all of them."
+                 : "Not drawn on as it is (" + r.error + "): storing the pack's shared file again for all of them.");
+    }
+    finish_campaign(cfg, name, with_pack_folder(maps), log);
+}
 // A campaign's chapters converted in a batch (each in its own folder, a pack's way): what two or more of them use
 // stored once, in the pack's file <campaign>-<version>.shared in the folder above theirs, the one Halo 1 Unlimited
 // looks in after a map's own; drawing on stock.shared under it. Chapters that ended up in different pack folders
@@ -4224,7 +4245,7 @@ static void open_batch() {
                                           j.cfg.cache_dir / "shared", log);
                     return;
                 }
-                if (stock_shared && !maps.empty()) finish_campaign(j.cfg, shared_name_for(j.group), with_pack_folder(maps), log);
+                if (stock_shared && !maps.empty()) finish_pack(j.cfg, shared_name_for(j.group), maps, log);
             };
             clear_batch_work(cache);   // (earlier batches' work folders: none in use; here, as it can take a while)
             std::atomic<int> ok{0}, linked{0}, failed{0}, done{0};
@@ -4391,7 +4412,7 @@ static void open_batch() {
                     const Config &c0 = jobs->front().cfg;
                     store_campaign_shared(name, maps, ca_stock || stock_shared ? c0.xbox_maps_dir : fs::path(), c0.cache_dir / "shared", post_log);
                 } else if (!gr.campaign && stock_shared && !gr.maps.empty()) {
-                    finish_campaign(jobs->front().cfg, shared_name_for(name), with_pack_folder(gr.maps), post_log);
+                    finish_pack(jobs->front().cfg, shared_name_for(name), gr.maps, post_log);
                 }
             }
             // (a pack that failed: each of its maps failed with it, in the list and the report; a campaign not linked whole)
