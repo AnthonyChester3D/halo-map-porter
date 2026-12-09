@@ -146,6 +146,34 @@ int train_one(State *st, HWND wnd, const std::wstring &exe, const std::wstring &
     return (int)code;
 }
 
+// Work folders training left in %TEMP% (h1u_train_<the trainer's process id>): the trainer removes its own when a
+// map's training finishes, but not when it's stopped, fails or is closed mid-run, so they piled up. Each one whose
+// trainer isn't running any more goes (what a server still holds stays, for the next sweep). Returns how many went.
+int sweep_work_folders() {
+    wchar_t tmp[MAX_PATH + 1];
+    if (!GetTempPathW(MAX_PATH + 1, tmp)) return 0;
+    int gone = 0;
+    std::error_code ec;
+    for (auto &e : fs::directory_iterator(fs::path(tmp), ec)) {
+        const std::wstring n = e.path().filename().wstring();
+        if (n.rfind(L"h1u_train_", 0) != 0 || n.size() == 10 || !e.is_directory(ec)) continue;
+        bool digits = true;
+        for (size_t i = 10; i < n.size(); i++) digits = digits && iswdigit(n[i]);
+        if (!digits) continue;
+        const DWORD pid = (DWORD)_wtoi(n.c_str() + 10);
+        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            DWORD code = 0;
+            const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+            CloseHandle(h);
+            if (alive) continue;   // (a trainer running now, or another program that has its number: left alone)
+        }
+        std::error_code rec;
+        fs::remove_all(e.path(), rec);
+        if (!fs::exists(e.path(), rec)) gone++;
+    }
+    return gone;
+}
+
 void start() {
     const std::wstring exe = text_of(IDC_EXE), stock = text_of(IDC_STOCK);
     std::error_code ec;
@@ -169,13 +197,19 @@ void start() {
     std::vector<std::wstring> maps = St->maps;
     State *st = St;   // (the window can close while it runs: this outlives it)
     St->worker = std::thread([st, wnd, maps, exe, stock, minutes] {
+        if (int n = sweep_work_folders())
+            PostMessageW(wnd, WM_LINE, 0, (LPARAM) new std::wstring(L"(removed " + std::to_wstring(n) + L" work folder" + (n == 1 ? L"" : L"s") +
+                                                                       L" earlier training left in your Temp folder)"));
         for (size_t i = 0; i < maps.size() && !st->stop; i++) {
             PostMessageW(wnd, WM_MAP_DONE, (WPARAM)i, (LPARAM)-1000);   // (starting map i)
             const std::wstring folder = fs::path(maps[i]).parent_path().wstring();
             int code = train_one(st, wnd, exe, folder, stock, minutes);
             PostMessageW(wnd, WM_MAP_DONE, (WPARAM)i, (LPARAM)code);
         }
+        const bool stopped = st->stop;
         PostMessageW(wnd, WM_ALL_DONE, 0, 0);
+        if (stopped) Sleep(35000);   // (stopped: its servers end within 30 seconds of it, then its folder can go)
+        sweep_work_folders();
     });
 }
 
