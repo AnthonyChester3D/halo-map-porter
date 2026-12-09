@@ -21127,6 +21127,40 @@ fs::path entry_for(const Config &cfg, const std::string &key) {
 }
 
 // Keeps the most recently used entries (and those in use); removes the rest and any left half made.
+// The Level and Showcase windows' files (cache_dir/levels): each conversion's (<scenario>.lsh) and each measurement the
+// windows kept (<hash>.lsh with its .key), with the bots' waypoints beside them (.lsh.bots, .lsh.bots.scenario_structure_
+// bsp). Kept like the extracted tags: the most recent "Maps kept unpacked" of each kind (by when last written or opened;
+// the windows measure a map again when its file is gone). made_from.txt stays.
+void trim_levels(const Config &cfg) {
+    const int keep = std::clamp(cfg.extracted_kept > 0 ? cfg.extracted_kept : kExtractedKept, 1, 100);
+    std::map<std::string, std::pair<long long, std::vector<fs::path>>> groups;   // base name -> (newest, files)
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(cfg.cache_dir / "levels", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::string n = it->path().filename().u8string();
+        size_t at = n.find(".lsh");
+        if (at == std::string::npos && n.size() > 4 && n.compare(n.size() - 4, 4, ".key") == 0) at = n.size() - 4;
+        if (at == std::string::npos || at == 0) continue;
+        auto &g = groups[n.substr(0, at)];
+        std::error_code e;
+        const long long t = (long long)fs::last_write_time(it->path(), e).time_since_epoch().count();
+        g.first = std::max(g.first, e ? 0 : t);
+        g.second.push_back(it->path());
+    }
+    auto hashed = [](const std::string &b) {
+        if (b.size() != 16) return false;
+        for (char c : b) if (!isxdigit((unsigned char)c)) return false;
+        return true;
+    };
+    for (int kind = 0; kind < 2; kind++) {
+        std::vector<std::pair<long long, const std::vector<fs::path> *>> v;
+        for (auto &[b, g] : groups) if (hashed(b) == (kind == 1)) v.push_back({g.first, &g.second});
+        std::sort(v.begin(), v.end(), [](auto &x, auto &y) { return x.first > y.first; });
+        for (size_t i = (size_t)keep; i < v.size(); i++)
+            for (auto &f : *v[i].second) { std::error_code e; fs::remove(f, e); }
+    }
+}
+
 void trim_extracted(const Config &cfg) {
     std::error_code ec;
     std::vector<std::pair<long long, fs::path>> entries;
@@ -21142,6 +21176,7 @@ void trim_extracted(const Config &cfg) {
     std::sort(entries.begin(), entries.end(), [](auto &a, auto &b) { return a.first > b.first; });
     int keep = std::clamp(cfg.extracted_kept > 0 ? cfg.extracted_kept : kExtractedKept, 1, 100) - (int)g_extracted_in_use.size();   // (another copy's: it keeps its own count)
     for (size_t i = std::max(0, keep); i < entries.size(); i++) fs::remove_all(entries[i].second, ec);
+    trim_levels(cfg);
 }
 
 void mark_used(const fs::path &entry) {
@@ -22775,7 +22810,9 @@ static uint64_t folder_bytes(const fs::path &d) {
     return n;
 }
 
-uint64_t working_files_size(const Config &cfg) { return folder_bytes(extracted_root(cfg)) + folder_bytes(cfg.cache_dir / "work"); }
+uint64_t working_files_size(const Config &cfg) {
+    return folder_bytes(extracted_root(cfg)) + folder_bytes(cfg.cache_dir / "work") + folder_bytes(cfg.cache_dir / "levels");
+}
 
 uint64_t clear_working_files(const Config &cfg, std::string &what) {
     std::error_code ec;
@@ -22796,8 +22833,16 @@ uint64_t clear_working_files(const Config &cfg, std::string &what) {
         fs::remove_all(it->path(), e);
         if (!e) { freed += n; folders++; }
     }
-    what = std::to_string(maps) + " map" + (maps == 1 ? "" : "s") + "' extracted tags and " + std::to_string(folders) +
-           " work folder" + (folders == 1 ? "" : "s");
+    // the Level and Showcase windows' files (made again when a map is converted or its window opened)
+    int levels = 0;
+    for (auto it = fs::directory_iterator(cfg.cache_dir / "levels", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec) || it->path().filename() == "made_from.txt") continue;
+        const uint64_t n = it->file_size(ec);
+        std::error_code e;
+        if (fs::remove(it->path(), e) && !e) { freed += n; if (it->path().extension() == ".lsh") levels++; }
+    }
+    what = std::to_string(maps) + " map" + (maps == 1 ? "" : "s") + "' extracted tags, " + std::to_string(folders) +
+           " work folder" + (folders == 1 ? "" : "s") + " and " + std::to_string(levels) + " Level window file" + (levels == 1 ? "" : "s");
     return freed;
 }
 

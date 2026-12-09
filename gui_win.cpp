@@ -119,7 +119,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.259"
+#define HMP_VERSION L"1.260"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -1052,8 +1052,9 @@ static void on_input_chosen() {
     else update_xbox_for();
 }
 
-// The Settings tab's "Clear temp files": the working files the app deletes by itself as it goes (extracted maps beyond
-// "Maps kept unpacked", work folders), all of them now. The next conversion of a map extracts it again.
+// The Settings tab's "Clear temp files": the working files the app deletes by itself as it goes (extracted maps and the
+// Level and Showcase windows' files beyond "Maps kept unpacked", work folders), all of them now. The next conversion of
+// a map extracts it again; its window measures it again.
 static void save_last_prepared();
 // Another copy of the app open (its window), which may be using the work folders.
 static bool another_copy_open() {
@@ -1078,8 +1079,9 @@ static void clear_temp_files() {
     wchar_t q[600];
     swprintf(q, 600, L"Delete the app's temporary files (%.1f GB)?\n\nThat's the maps' extracted tags (kept so converting a map "
                      L"again skips extracting it) and the work folders conversions leave behind, including the tags the "
-                     L"last conversion prepared (Convert then prepares the map again).\n\nYour converted maps, picks, map "
-                     L"cards, reports, Level measurements and LOD library stay.",
+                     L"last conversion prepared (Convert then prepares the map again), and the Level and Showcase windows' "
+                     L"measurements of maps (a map's window measures it again when next opened).\n\nYour converted maps, "
+                     L"picks (your waypoints, showcase cameras and QC), map cards, reports and LOD library stay.",
              now / 1073741824.0);
     if (MessageBoxW(g_wnd, q, L"Halo Map Porter", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
@@ -1894,6 +1896,7 @@ static void open_shaders(bool showcase_only = false) {
             if (!converted.empty()) {
                 // (a copy: the window keeps its own; the waypoints' files beside it go too)
                 std::error_code ec;
+                fs::last_write_time(converted, fs::file_time_type::clock::now(), ec);   // (opened: among the last kept)
                 const fs::path dir = cfg.cache_dir / "shaders";
                 fs::create_directories(dir, ec);
                 const fs::path to = dir / (converted.stem().wstring() + L" (showcase).lsh");
@@ -5659,7 +5662,7 @@ static void create_controls() {
     check(5, L"Keep failed maps' logs", 26, y, 160, ID_S_KEEP_FAILED);
     y += 40;
     check(5, L"Write a camera tour for Halo 1 Unlimited's perf log with each Xbox build", 26, y, 420, ID_S_TOUR);
-    label(5, L"Maps kept unpacked:", 452, y - 1, 124, ID_S_KEEP_LBL);
+    label(5, L"Maps kept unpacked:", 452, y - 1, 124, ID_S_KEEP_LBL);   // (their extracted tags and Level window files)
     add(5, L"EDIT", L"", WS_TABSTOP | ES_NUMBER | ES_CENTER, 578, y - 1, 40, 24, ID_S_KEEP, WS_EX_CLIENTEDGE);
     button(5, L"Clear temp files", 624, y - 2, 110, ID_S_CLEAR);
     y += 28;

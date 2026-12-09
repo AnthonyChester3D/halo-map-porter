@@ -226,6 +226,8 @@ fs::path cached_locked(const std::string &key) {
     std::ifstream f(kf, std::ios::binary);
     std::string k((std::istreambuf_iterator<char>(f)), {});
     if (k != key || !fs::exists(lsh)) return {};
+    std::error_code ec;
+    fs::last_write_time(lsh, fs::file_time_type::clock::now(), ec);   // (opened: among the last kept, core.cpp trim_levels)
     g_cache[key] = lsh;
     return lsh;
 }
