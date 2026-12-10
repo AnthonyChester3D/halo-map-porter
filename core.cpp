@@ -15999,6 +15999,8 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> listed;
     for (auto &tag : hud_tags) listed[tag] = list_values(cfg, xsrc, tag);
     std::set<std::string> drawn960;
+    std::string offscreen960;   // the HUD (and its element's offset) that put the map's own HUDs on the 960p canvas
+    int offscreen_tags = 0;
     if (mcc) {
         struct Sheet { double ratio = 0; bool halved = false; };
         std::map<std::string, Sheet> sheet_of;   // "bitmap#seq" -> the map's picture's width over the Xbox's; "half hud scale"
@@ -16042,6 +16044,31 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
             }
             if (found) drawn960.insert(tag);
         }
+        // A HUD of the map's own (not one the Xbox has) with an element its 480p canvas would place off the screen is
+        // laid out on MCC's 960p canvas (Aerial's single-player HUD: its shield and health bars 396 below the centre's
+        // top, under its visor, 1920x1080 at 0.95). A map's HUDs are made together, so all its own are taken as 960p
+        // with it (Aerial's weapon and grenade HUDs, twice MCC's size on the Xbox; its bars were off the screen).
+        for (auto &tag : hud_tags) {
+            if (in_overlay(tag) || hud_960(job, tag, guess) || !offscreen960.empty()) continue;
+            std::map<std::string, std::string> vals(listed[tag].begin(), listed[tag].end());
+            const int hud = std::max(0, hud_anchor_of(vals, "anchor"));
+            for (auto &[key, v] : listed[tag]) {
+                if (!ends_with(key, "anchor_offset")) continue;
+                int x = 0, y = 0;
+                if (sscanf(v.c_str(), "%d,%d", &x, &y) != 2) continue;
+                const std::string base = key.substr(0, key.size() - 13);
+                int a = base.empty() || base.find('[') == std::string::npos ? -1 : hud_anchor_of(vals, base + "anchor");
+                if (a < 0) a = hud;
+                const int hw = a == 4 || a == 5 || a == 6 ? 320 : 640, hh = a == 4 || a == 7 || a == 8 ? 240 : 480;
+                if (std::abs(x) > hw || std::abs(y) > hh) {
+                    offscreen960 = tag + " (" + v + " from its " + kHudAnchorWords[a] + ")";
+                    break;
+                }
+            }
+        }
+        if (!offscreen960.empty())
+            for (auto &tag : hud_tags)
+                if (!in_overlay(tag) && drawn960.insert(tag).second) offscreen_tags++;
         // (chained HUDs are laid out together)
         for (bool more = !drawn960.empty(); more;) {
             more = false;
@@ -16324,9 +16351,12 @@ void convert_hud_layout(Job &job, const fs::path &xsrc, std::vector<std::string>
     }
     if (tags960)
         job.note("[xbox] " + std::to_string(tags960) + " of this map's HUDs are laid out for MCC's double-size HUD" +
-                 (drawn960.empty() ? std::string()
-                                   : " (" + std::to_string(drawn960.size()) + " of them read as 480p, but drawing 343's stock HUD sheets at four "
-                                     "times the Xbox's size, or chained to one that does)") +
+                 (drawn960.size() <= (size_t)offscreen_tags ? std::string()
+                                   : " (" + std::to_string(drawn960.size() - offscreen_tags) + " of them read as 480p, but drawing 343's stock HUD "
+                                     "sheets at four times the Xbox's size, or chained to one that does)") +
+                 (offscreen960.empty() ? std::string()
+                                       : "; " + std::to_string(offscreen_tags) + " of the map's own read as 480p are taken as 960p as "
+                                         "its HUDs are made together and one places an element off a 480p screen: " + offscreen960) +
                  ": halved " + std::to_string(moved) + " HUD positions and resized " + std::to_string(scaled) + " HUD elements to the Xbox's");
     else if (high_res || scaled)
         job.note("[xbox] converted " + std::to_string(std::max(high_res, scaled)) + " HUD elements from high-res scaling "
