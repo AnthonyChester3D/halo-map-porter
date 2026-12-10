@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -146,8 +147,41 @@ int train_one(State *st, HWND wnd, const std::wstring &exe, const std::wstring &
     return (int)code;
 }
 
+// A work folder's logs, kept before it goes (the trainer leaves its folder when training fails, so the logs that say
+// why stay; the maps and cache files in it are gigabytes): each server's out.log, debug.txt and map_gametypes.txt, in
+// AppData\HaloMapPorter\logs\bot training\<map> <work folder's name>\server<n>. The 10 newest are kept.
+void keep_training_logs(const fs::path &work) {
+    std::error_code ec;
+    std::wstring map;
+    for (auto &g : fs::directory_iterator(work / L"maps", ec))   // (maps\<group>\<map>)
+        if (g.is_directory(ec))
+            for (auto &m : fs::directory_iterator(g.path(), ec))
+                if (m.is_directory(ec)) map = m.path().filename().wstring();
+    const fs::path root = settings_file().parent_path() / L"logs" / L"bot training";
+    const fs::path to = root / ((map.empty() ? L"" : map + L" ") + work.filename().wstring());
+    bool any = false;
+    for (auto &d : fs::directory_iterator(work, ec)) {
+        const std::wstring n = d.path().filename().wstring();
+        if (!d.is_directory(ec) || n.rfind(L"server", 0) != 0) continue;
+        for (const wchar_t *f : {L"out.log", L"debug.txt", L"map_gametypes.txt"}) {
+            std::error_code e;
+            if (!fs::is_regular_file(d.path() / f, e)) continue;
+            fs::create_directories(to / n, e);
+            fs::copy_file(d.path() / f, to / n / f, fs::copy_options::overwrite_existing, e);
+            any = any || !e;
+        }
+    }
+    if (!any) return;
+    std::vector<std::pair<fs::file_time_type, fs::path>> kept;
+    for (auto &d : fs::directory_iterator(root, ec))
+        if (d.is_directory(ec)) kept.push_back({fs::last_write_time(d.path(), ec), d.path()});
+    std::sort(kept.begin(), kept.end(), [](auto &a, auto &b) { return a.first > b.first; });
+    for (size_t i = 10; i < kept.size(); i++) { std::error_code e; fs::remove_all(kept[i].second, e); }
+}
+
 // Work folders training left in %TEMP% (h1u_train_<the trainer's process id>): the trainer removes its own when a
-// map's training finishes, but not when it's stopped, fails or is closed mid-run, so they piled up. Each one whose
+// map's training finishes, but not when it's stopped, fails or is closed mid-run, so they piled up (their logs are
+// kept first, keep_training_logs). Each one whose
 // trainer isn't running any more goes (what a server still holds stays, for the next sweep). Returns how many went.
 int sweep_work_folders() {
     wchar_t tmp[MAX_PATH + 1];
@@ -167,6 +201,7 @@ int sweep_work_folders() {
             CloseHandle(h);
             if (alive) continue;   // (a trainer running now, or another program that has its number: left alone)
         }
+        keep_training_logs(e.path());
         std::error_code rec;
         fs::remove_all(e.path(), rec);
         if (!fs::exists(e.path(), rec)) gone++;
@@ -199,7 +234,7 @@ void start() {
     St->worker = std::thread([st, wnd, maps, exe, stock, minutes] {
         if (int n = sweep_work_folders())
             PostMessageW(wnd, WM_LINE, 0, (LPARAM) new std::wstring(L"(removed " + std::to_wstring(n) + L" work folder" + (n == 1 ? L"" : L"s") +
-                                                                       L" earlier training left in your Temp folder)"));
+                                                                       L" earlier training left in your Temp folder; their servers\u2019 logs are in AppData\\HaloMapPorter\\logs\\bot training)"));
         for (size_t i = 0; i < maps.size() && !st->stop; i++) {
             PostMessageW(wnd, WM_MAP_DONE, (WPARAM)i, (LPARAM)-1000);   // (starting map i)
             const std::wstring folder = fs::path(maps[i]).parent_path().wstring();
