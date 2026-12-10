@@ -15230,6 +15230,144 @@ static std::pair<int, int> drop_unused_scripts(std::vector<std::string> &texts, 
 }
 
 // Convert every .hsc under `dir` for the target game; notes what changed.
+// A lookup by a constant index made direct (Xbox: the add-on scripts in all 75 CE Digsite maps spent 55-60% of every
+// game tick on it, about 1 ms per player on an Xbox). A static script whose body is only a chain
+//     (if (= <N> <index>) (set <G> <value N>)) ... <G>
+// (get_lfp: 16 links, each a test whatever the index) called with a number, (get_lfp 3), does exactly what
+// (begin (set <G> <value 3>) <value 3>) does (<G> alone for a number the chain hasn't): that, in its place, a few nodes
+// for the chain's ~75 each call. Then a flag chain whose tests have no side effects left,
+//     (set <R> 0) (if <test> (set <R> 1)) ... <R>
+// is (set <R> (or <test> ...)) <R>: the same value and <R>, the tests stopping at the first true. Returns how many
+// calls were made direct (and adds the flag chains made one test to `flags`).
+static int inline_lookup_chains(std::string &t, int &flags) {
+    std::vector<hsc::Node> top;
+    size_t i = 0;
+    if (!hsc::parse(t, i, top, false)) return 0;
+    auto is_int = [](const std::string &a) {
+        if (a.empty()) return false;
+        for (size_t k = (a[0] == '-'); k < a.size(); k++) if (!isdigit((unsigned char)a[k])) return false;
+        return a.size() > (size_t)(a[0] == '-');
+    };
+    auto head = [](const hsc::Node &n) { return n.list && !n.kids.empty() && !n.kids[0].list ? hsc::lower(n.kids[0].atom) : std::string(); };
+    struct Chain { std::string var; std::map<long, std::string> value; };
+    std::map<std::string, Chain> chains;
+    for (auto &sc : top) {
+        // (script static <type> (<name> (short <p>)) body...)
+        if (head(sc) != "script" || sc.kids.size() < 6 || hsc::lower(sc.kids[1].atom) != "static" || !sc.kids[3].list) continue;
+        const hsc::Node &h = sc.kids[3];
+        if (h.kids.size() != 2 || h.kids[0].list || !h.kids[1].list || h.kids[1].kids.size() != 2 ||
+            hsc::lower(h.kids[1].kids[0].atom) != "short")
+            continue;
+        const std::string name = hsc::lower(h.kids[0].atom), p = hsc::lower(h.kids[1].kids[1].atom);
+        const hsc::Node &last = sc.kids.back();
+        if (last.list) continue;
+        Chain c;
+        c.var = hsc::lower(last.atom);
+        bool ok = true;
+        for (size_t k = 4; ok && k + 1 < sc.kids.size(); k++) {
+            const hsc::Node &f = sc.kids[k];
+            ok = head(f) == "if" && f.kids.size() == 3 && head(f.kids[1]) == "=" && f.kids[1].kids.size() == 3 &&
+                 head(f.kids[2]) == "set" && f.kids[2].kids.size() == 3 && !f.kids[2].kids[2].list &&
+                 hsc::lower(f.kids[2].kids[1].atom) == c.var;
+            if (!ok) break;
+            const hsc::Node &a = f.kids[1].kids[1], &b = f.kids[1].kids[2];
+            std::string num;
+            if (!a.list && !b.list && is_int(a.atom) && hsc::lower(b.atom) == p) num = a.atom;
+            else if (!a.list && !b.list && is_int(b.atom) && hsc::lower(a.atom) == p) num = b.atom;
+            else { ok = false; break; }
+            if (c.value.count(std::stol(num))) { ok = false; break; }   // (a number set twice: not a plain lookup)
+            c.value[std::stol(num)] = f.kids[2].kids[2].atom;
+        }
+        if (ok && c.value.size() >= 4) chains[name] = c;
+    }
+    if (chains.empty()) return 0;
+    std::vector<std::pair<std::pair<size_t, size_t>, std::string>> edits;   // (span, new text)
+    std::function<void(const hsc::Node &)> walk = [&](const hsc::Node &n) {
+        if (!n.list) return;
+        auto c = chains.find(head(n));
+        if (c != chains.end() && n.kids.size() == 2 && !n.kids[1].list && is_int(n.kids[1].atom)) {
+            auto v = c->second.value.find(std::stol(n.kids[1].atom));
+            edits.push_back({{n.b, n.e}, v == c->second.value.end() ? c->second.var
+                                         : "(begin (set " + c->second.var + " " + v->second + ") " + v->second + ")"});
+            return;
+        }
+        for (auto &k : n.kids) walk(k);
+    };
+    for (auto &sc : top) {
+        if (head(sc) == "script" && sc.kids.size() > 3 && sc.kids[3].list && !sc.kids[3].kids.empty() &&
+            chains.count(hsc::lower(sc.kids[3].kids[0].atom)))
+            continue;   // (the chain itself)
+        walk(sc);
+    }
+    std::sort(edits.begin(), edits.end(), [](auto &a, auto &b) { return a.first.first > b.first.first; });
+    for (auto &e : edits) t.replace(e.first.first, e.first.second - e.first.first, e.second);
+    // flag chains, now their tests are plain: (set R 0|false) (if test (set R 1|true))... R -> (set R (or test...)) R
+    if (!edits.empty()) {
+        top.clear();
+        i = 0;
+        if (!hsc::parse(t, i, top, false)) return (int)edits.size();
+        std::vector<std::pair<std::pair<size_t, size_t>, std::string>> fl;
+        auto has_side_effects = [&](const hsc::Node &n) {
+            std::function<bool(const hsc::Node &)> any = [&](const hsc::Node &x) {
+                if (!x.list) return false;
+                const std::string h = head(x);
+                if (h == "set" || h == "begin" || h == "sleep" || h == "sleep_until" || h == "wake") return true;
+                if (!x.kids.empty() && x.kids[0].list) return true;
+                if (!h.empty() && h != "=" && h != "!=" && h != "and" && h != "or" && h != "not" && h != "<" && h != ">" &&
+                    h != "<=" && h != ">=")
+                    return true;   // (a call: it may do anything)
+                for (size_t k = 1; k < x.kids.size(); k++) if (any(x.kids[k])) return true;
+                return false;
+            };
+            return any(n);
+        };
+        for (auto &sc : top) {
+            if (head(sc) != "script" || sc.kids.size() < 7 || hsc::lower(sc.kids[1].atom) != "static") continue;
+            const size_t first = 4, lastk = sc.kids.size() - 1;
+            const hsc::Node &init = sc.kids[first], &ret = sc.kids[lastk];
+            if (head(init) != "set" || init.kids.size() != 3 || init.kids[2].list || ret.list) continue;
+            const std::string r = hsc::lower(ret.atom), z = hsc::lower(init.kids[2].atom);
+            if (hsc::lower(init.kids[1].atom) != r || (z != "0" && z != "false")) continue;
+            // (a test's only side effects may be the lookups made direct above, (begin (set G V) V): every test ran,
+            // so G ends as the last one set it; the tests keep V, and that one set follows)
+            static const std::regex direct(R"(\(begin \(set (\S+) (\S+)\) \2\))");
+            std::vector<std::string> tests;
+            std::string last_set;
+            bool ok = lastk - first >= 3;
+            for (size_t k = first + 1; ok && k < lastk; k++) {
+                const hsc::Node &f = sc.kids[k];
+                ok = head(f) == "if" && f.kids.size() == 3 && head(f.kids[2]) == "set" && f.kids[2].kids.size() == 3 &&
+                     hsc::lower(f.kids[2].kids[1].atom) == r && !f.kids[2].kids[2].list &&
+                     (hsc::lower(f.kids[2].kids[2].atom) == "1" || hsc::lower(f.kids[2].kids[2].atom) == "true");
+                if (!ok) break;
+                const std::string raw = t.substr(f.kids[1].b, f.kids[1].e - f.kids[1].b);
+                std::string plain;
+                size_t at = 0;
+                for (auto it = std::sregex_iterator(raw.begin(), raw.end(), direct); it != std::sregex_iterator(); ++it) {
+                    plain += raw.substr(at, (size_t)it->position() - at) + (*it)[2].str();
+                    at = (size_t)(it->position() + it->length());
+                    last_set = "(set " + (*it)[1].str() + " " + (*it)[2].str() + ")";
+                }
+                plain += raw.substr(at);
+                std::vector<hsc::Node> pn;
+                size_t pi = 0;
+                ok = hsc::parse(plain, pi, pn, false) && pn.size() == 1 && !has_side_effects(pn[0]);
+                if (ok) tests.push_back(plain);
+            }
+            if (!ok) continue;
+            std::string o = "(set " + ret.atom + " (or";
+            for (auto &x : tests) o += "\n        " + x;
+            o += "))";
+            if (!last_set.empty()) o += "\n    " + last_set;
+            fl.push_back({{init.b, sc.kids[lastk - 1].e}, o});
+        }
+        std::sort(fl.begin(), fl.end(), [](auto &a, auto &b) { return a.first.first > b.first.first; });
+        for (auto &e : fl) t.replace(e.first.first, e.first.second - e.first.first, e.second);
+        flags += (int)fl.size();
+    }
+    return (int)edits.size();
+}
+
 static void convert_scripts(Job &job, const fs::path &dir, Game target) {
     if (!fs::exists(dir)) return;
     std::vector<fs::path> files;
@@ -15255,7 +15393,7 @@ static void convert_scripts(Job &job, const fs::path &dir, Game target) {
     conv.switches = target == Game::Xbox;
     std::sort(files.begin(), files.end());
     std::vector<std::string> texts, made;
-    int recoded = 0, cond_fixed = 0, explicit_fixed = 0, header_fixed = 0, stub_fixed = 0;
+    int recoded = 0, cond_fixed = 0, explicit_fixed = 0, header_fixed = 0, stub_fixed = 0, lookups = 0, flag_chains = 0;
     std::vector<char> was_recoded;
     // (the objects the PC map's scripts name, as its compiler resolved them: its scenario's references; those Invader
     // would resolve to another group, by path alone, get theirs written out)
@@ -15431,7 +15569,12 @@ static void convert_scripts(Job &job, const fs::path &dir, Game target) {
                      "share (one for each number of parameters, which the Xbox doesn't have): each its own name now, with its count");
         }
     }
+    if (target == Game::Xbox)
+        for (auto &t : texts) lookups += inline_lookup_chains(t, flag_chains);
     for (auto &t : texts) conv.collect_user_names(t);
+    if (lookups) job.note("[scripts] " + std::to_string(lookups) + " call" + (lookups > 1 ? "s" : "") + " to a lookup by a constant index "
+                          "made direct" + (flag_chains ? " and " + std::to_string(flag_chains) + " flag chain" + (flag_chains > 1 ? "s" : "") +
+                          " made one test" : std::string()) + " (the same results, far fewer script steps a tick: CE Digsite's add-on scripts)");
     if (recoded) job.note("[scripts] " + std::to_string(recoded) + " script file" + (recoded > 1 ? "s" : "") +
                           " had text that isn't UTF-8 (Windows-1252 dashes or quotes), which the compiler can't read: as plain text now");
     if (stub_fixed) job.note("[scripts] " + std::to_string(stub_fixed) + " stub" + (stub_fixed > 1 ? "s" : "") +
