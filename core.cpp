@@ -15230,6 +15230,51 @@ static std::pair<int, int> drop_unused_scripts(std::vector<std::string> &texts, 
 }
 
 // Convert every .hsc under `dir` for the target game; notes what changed.
+// CE Digsite's add-on scripts (recognized by them: main_update, change_armor, taunt and timers, with exists_lfp), on
+// the Xbox run less often (H1U's console sweep): main_update every 3 ticks (grenades given up to 2 ticks later),
+// change_armor every 15 (its 16 armour permutations and 16 sounds each run), taunt and timers every 3. check_timers'
+// exact ticks, (= (modulo (game_time_authoritative) timer) X), become a 3-tick window, [X, X+3), so a run every 3
+// ticks still meets each once. Returns how many scripts were slowed.
+static int slow_digsite_addon(std::string &t) {
+    std::vector<hsc::Node> top;
+    size_t i = 0;
+    if (!hsc::parse(t, i, top, false)) return 0;
+    auto head = [](const hsc::Node &n) { return n.list && !n.kids.empty() && !n.kids[0].list ? hsc::lower(n.kids[0].atom) : std::string(); };
+    std::map<std::string, const hsc::Node *> cont, stat;
+    for (auto &sc : top) {
+        if (head(sc) != "script" || sc.kids.size() < 3) continue;
+        const std::string kind = hsc::lower(sc.kids[1].atom);
+        if (kind == "continuous" && !sc.kids[2].list) cont[hsc::lower(sc.kids[2].atom)] = &sc;
+        if (kind == "static" && sc.kids.size() > 3) {
+            const hsc::Node &h = sc.kids[3];
+            stat[hsc::lower(h.list && !h.kids.empty() ? h.kids[0].atom : h.atom)] = &sc;
+        }
+    }
+    for (const char *n : {"main_update", "change_armor", "taunt", "timers"}) if (!cont.count(n)) return 0;
+    if (!stat.count("exists_lfp") || !stat.count("check_timers")) return 0;
+    std::vector<std::pair<std::pair<size_t, size_t>, std::string>> edits;
+    const std::pair<const char *, int> slow[] = {{"main_update", 2}, {"change_armor", 14}, {"taunt", 2}, {"timers", 2}};
+    for (auto &[n, ticks] : slow) {
+        const hsc::Node &sc = *cont[n];
+        if (head(sc.kids.back()) == "sleep") continue;   // (already)
+        edits.push_back({{sc.e - 1, sc.e - 1}, "    (sleep " + std::to_string(ticks) + ")\n"});
+    }
+    std::function<void(const hsc::Node &)> walk = [&](const hsc::Node &x) {
+        if (!x.list) return;
+        if (head(x) == "=" && x.kids.size() == 3 && head(x.kids[1]) == "modulo" && x.kids[1].kids.size() == 3 &&
+            head(x.kids[1].kids[1]) == "game_time_authoritative") {
+            const std::string m = t.substr(x.kids[1].b, x.kids[1].e - x.kids[1].b), v = t.substr(x.kids[2].b, x.kids[2].e - x.kids[2].b);
+            edits.push_back({{x.b, x.e}, "(and (>= " + m + " " + v + ") (< " + m + " (+ " + v + " 3)))"});
+            return;
+        }
+        for (auto &k : x.kids) walk(k);
+    };
+    walk(*stat["check_timers"]);
+    std::sort(edits.begin(), edits.end(), [](auto &a, auto &b) { return a.first.first > b.first.first; });
+    for (auto &e : edits) t.replace(e.first.first, e.first.second - e.first.first, e.second);
+    return (int)edits.size() ? 4 : 0;
+}
+
 // A lookup by a constant index made direct (Xbox: the add-on scripts in all 75 CE Digsite maps spent 55-60% of every
 // game tick on it, about 1 ms per player on an Xbox). A static script whose body is only a chain
 //     (if (= <N> <index>) (set <G> <value N>)) ... <G>
@@ -15393,7 +15438,7 @@ static void convert_scripts(Job &job, const fs::path &dir, Game target) {
     conv.switches = target == Game::Xbox;
     std::sort(files.begin(), files.end());
     std::vector<std::string> texts, made;
-    int recoded = 0, cond_fixed = 0, explicit_fixed = 0, header_fixed = 0, stub_fixed = 0, lookups = 0, flag_chains = 0;
+    int recoded = 0, cond_fixed = 0, explicit_fixed = 0, header_fixed = 0, stub_fixed = 0, lookups = 0, flag_chains = 0, digsite = 0;
     std::vector<char> was_recoded;
     // (the objects the PC map's scripts name, as its compiler resolved them: its scenario's references; those Invader
     // would resolve to another group, by path alone, get theirs written out)
@@ -15570,7 +15615,12 @@ static void convert_scripts(Job &job, const fs::path &dir, Game target) {
         }
     }
     if (target == Game::Xbox)
-        for (auto &t : texts) lookups += inline_lookup_chains(t, flag_chains);
+        for (auto &t : texts) {
+            digsite += slow_digsite_addon(t);
+            lookups += inline_lookup_chains(t, flag_chains);
+        }
+    if (digsite) job.note("[scripts] CE Digsite's add-on scripts run less often on the Xbox: main_update every 3 ticks, change_armor every 15, "
+                          "taunt and timers every 3 (its timers' exact ticks made 3-tick windows)");
     for (auto &t : texts) conv.collect_user_names(t);
     if (lookups) job.note("[scripts] " + std::to_string(lookups) + " call" + (lookups > 1 ? "s" : "") + " to a lookup by a constant index "
                           "made direct" + (flag_chains ? " and " + std::to_string(flag_chains) + " flag chain" + (flag_chains > 1 ? "s" : "") +
