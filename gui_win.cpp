@@ -119,7 +119,7 @@ enum {
 #define WM_APP_DONE (WM_APP + 2)
 #define WM_APP_CAMPAIGN (WM_APP + 70)   // the Campaign tab's report (a new std::string)
 // The app's version, in the title bar: 1.<the build's number> (HaloMapPorter_new175.exe is 1.175).
-#define HMP_VERSION L"1.264"
+#define HMP_VERSION L"1.265"
 
 static HWND g_wnd, g_tab, g_log;
 static HFONT g_font, g_mono, g_bold;
@@ -3179,7 +3179,8 @@ static void clear_previous_output(const PackLayout &l, const fs::path &in, const
 }
 
 // The H1U Map Releases sheet's Picks (Dec 2026: it runs on this PC, map_tracker\tracker.py, and rewrites
-// map_tracker\picks.json every time a call changes): {"maps": [".map base names"], "packs": [pack folder names]}, in
+// map_tracker\picks.json every time a call changes): {"maps": [folder keys ("+CE Digsite/Deathtrap", the Xbox map's folder under Copy to Xbox maps), or .map base names for
+// maps not converted yet], "packs": [pack folder names]}, in
 // map_tracker beside this program (H:\HaloMapPorter is the same folder) or H:\HaloMapPorter\map_tracker. Only read.
 // The strings of each array named, as JSON writes them; false when there's no such file.
 static bool read_picks(std::set<std::wstring> &w) {

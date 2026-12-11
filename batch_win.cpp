@@ -213,12 +213,23 @@ std::wstring low(std::wstring s) {
     for (auto &c : s) c = (wchar_t)towlower(c);
     return s;
 }
-// In the working set: its map's name (the input's or the Xbox map's), or its pack.
+// In the working set: its map's name (the input's or the Xbox map's), its Xbox map's folder key (the release sheet's
+// since Dec 10: "+CE Digsite/Deathtrap", its folder under Copy to Xbox maps; a map not converted yet is named by its .map
+// name), or its pack.
 bool in_working(size_t i) {
     if (St->working.empty()) return false;
     const Item &it = St->items[i];
     if (St->working.count(low(fs::path(it.in).stem().wstring())) || St->working.count(low(fs::path(it.out).stem().wstring())))
         return true;
+    std::wstring dir = low(fs::path(it.out).parent_path().wstring());
+    for (auto &c : dir) if (c == L'/') c = L'\\';
+    const std::wstring root = L"\\copy to xbox maps\\";
+    const size_t r = dir.rfind(root);
+    if (r != std::wstring::npos) {
+        std::wstring key = L"+" + dir.substr(r + root.size());
+        for (auto &c : key) if (c == L'\\') c = L'/';
+        if (key.size() > 1 && St->working.count(key)) return true;
+    }
     return i < St->packs.size() && !St->packs[i].empty() && St->working.count(L"pack:" + low(St->packs[i]));
 }
 bool shown(size_t i) {
