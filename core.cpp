@@ -21596,7 +21596,8 @@ static void perfect_keep_gameplay(Job &job) {
 }
 
 // Perfect Conversion: the weapons, vehicles and equipment the Custom Edition map carries but nothing in a match
-// can hand out (in the globals' weapon list, cheat power-ups or multiplayer vehicles, or an unplaced palette entry,
+// can hand out (in the globals' weapon list where no gametype gives from, cheat power-ups or multiplayer vehicles, or
+// an unplaced palette entry,
 // and nothing else reaches them: Gephyrophobia's Rocket Warthog, Banshee and gravity rifle). They must stay (the
 // globals name them, and a linked game names tags by ID), but only what makes them play: their own values,
 // projectiles, damage, animations, collision, and their models' skeletons, regions, permutations and markers. What
@@ -21675,7 +21676,14 @@ static void perfect_ghosts(Job &job) {
                     !(ai && std::string(pal) == "vehicle_palette"))   // (AI's starting locations name vehicles by palette)
                     skip = true;
         } else if (tag == glob) {
-            skip = g == "weapon_list[].weapon" || g == "cheat_powerups[].powerup" ||
+            // (the weapon list is by position, and a match hands out most of it: the gametype weapon sets and H1U's
+            // loadouts give 0 and 3-9 (assault rifle, needler, pistol, plasma pistol and rifle, rocket launcher,
+            // shotgun, sniper rifle) whether the map places them or not, Oddball and Infection the ball (10), CTF the
+            // flag (11), and the grenades are 12 and 13. Only the flamethrower (1) and gravity rifle (2), which H1U
+            // turns into rocket launchers, and anything past 13 are never handed out. A rockets-only game on a map
+            // placing no rocket launcher gave a one-triangle one.)
+            const int at = index_in(k);
+            skip = (g == "weapon_list[].weapon" && (at == 1 || at == 2 || at > 13)) || g == "cheat_powerups[].powerup" ||
                    (g == "multiplayer_information[].vehicles[].vehicle" && !race) ||
                    (g == "player_information[].unit" && target != mp_unit);
         }
